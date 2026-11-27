@@ -33,6 +33,7 @@
 #include <linux/delay.h>
 #include <linux/mutex.h>
 #include <linux/pm_qos.h>
+#include <linux/power_supply.h>
 #include <linux/platform_device.h>
 #include <linux/input.h>
 #include <linux/interrupt.h>
@@ -484,6 +485,7 @@ struct goodix_ts_hw_ops {
 			struct ts_rawdata_info *info);
 	int (*set_coor_mode)(struct goodix_ts_core *cd);
 	int (*switch_report_rate)(struct goodix_ts_core *cd, bool high);
+	int (*charger_on)(struct goodix_ts_core *cd, bool on);
 };
 
 /*
@@ -577,6 +579,11 @@ struct goodix_ts_core {
 
 	struct workqueue_struct *gesture_wq;
 	struct delayed_work gesture_work;
+
+	struct notifier_block charger_notifier;
+	struct work_struct charger_work;
+	bool charger_connected;
+	bool charger_state_initialized;
 
 	bool nonui_enabled;
 	bool high_report_rate;

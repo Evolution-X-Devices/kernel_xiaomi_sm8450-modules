@@ -366,6 +366,24 @@ exit:
 	return ret;
 }
 
+#define GOODIX_CHARGER_CMD 0xAF
+static int brl_charger_on(struct goodix_ts_core *cd, bool on)
+{
+	struct goodix_ts_cmd cmd = { 0 };
+	int ret;
+
+	cmd.cmd = GOODIX_CHARGER_CMD;
+	cmd.len = 5;
+	cmd.data[0] = on ? 1 : 0;
+	ret = cd->hw_ops->send_cmd(cd, &cmd);
+	if (ret < 0)
+		ts_err("failed to send charger mode cmd, on = %d", on);
+	else
+		ts_info("charger mode: %s", on ? "on" : "off");
+
+	return ret;
+}
+
 int brl_resume(struct goodix_ts_core *cd)
 {
 	int ret = 0;
@@ -387,16 +405,25 @@ int brl_resume(struct goodix_ts_core *cd)
 #define GOODIX_GESTURE_CMD		0xA6
 int brl_gesture(struct goodix_ts_core *cd, int gesture_type)
 {
-	struct goodix_ts_cmd cmd;
+	struct goodix_ts_cmd cmd = { 0 };
 	int ret = 0;
 
-	if (cd->bus->ic_type == IC_TYPE_BERLIN_A)
-		cmd.cmd = GOODIX_GESTURE_CMD_BA;
-	else
-		cmd.cmd = GOODIX_GESTURE_CMD;
 	cmd.len = 6;
-	cmd.data[0] = (gesture_type >> 0) & 0x01;
-	cmd.data[1] = (gesture_type >> 1) & 0x01;
+	if (cd->bus->ic_type == IC_TYPE_BERLIN_A) {
+		cmd.cmd = GOODIX_GESTURE_CMD_BA;
+		cmd.data[0] = (gesture_type >> 0) & 0x01;
+		cmd.data[1] = (gesture_type >> 1) & 0x01;
+	} else {
+		/*
+		 * BerlinD 0xA6 uses a disable bitmask:
+		 * data[0] bit 7 (0x80) disables double-tap,
+		 * data[1] bit 4 (0x10) disables single-tap / FOD.
+		 */
+		cmd.cmd = GOODIX_GESTURE_CMD;
+		cmd.data[0] = (gesture_type & GESTURE_DOUBLE_TAP) ? 0x00 : 0x80;
+		cmd.data[1] = (gesture_type & (GESTURE_SINGLE_TAP | GESTURE_FOD_PRESS)) ?
+			      0x00 : 0x10;
+	}
 
 	ret = cd->hw_ops->send_cmd(cd, &cmd);
 	if (ret)
@@ -1589,6 +1616,7 @@ static struct goodix_ts_hw_ops brl_hw_ops = {
 	.get_capacitance_data = brl_get_capacitance_data,
 	.set_coor_mode = brl_set_coor_mode,
 	.switch_report_rate = brl_switch_report_rate,
+	.charger_on = brl_charger_on,
 };
 
 struct goodix_ts_hw_ops *goodix_get_hw_ops(void)

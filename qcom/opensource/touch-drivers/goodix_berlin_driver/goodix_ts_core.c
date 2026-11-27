@@ -1999,8 +1999,66 @@ out:
 	if (core_data->high_report_rate) {
 		core_data->hw_ops->switch_report_rate(core_data, true);
 	}
+	if (core_data->charger_connected && core_data->hw_ops->charger_on) {
+		core_data->hw_ops->charger_on(core_data, true);
+	}
 	ts_info("Resume end");
 	return 0;
+}
+
+static bool goodix_is_psy_online(const char *name)
+{
+	struct power_supply *psy;
+	union power_supply_propval val = { 0 };
+	int rc;
+
+	psy = power_supply_get_by_name(name);
+	if (!psy)
+		return false;
+
+	rc = power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val);
+	power_supply_put(psy);
+
+	return !rc && val.intval > 0;
+}
+
+static void goodix_charger_work(struct work_struct *work)
+{
+	struct goodix_ts_core *cd =
+		container_of(work, struct goodix_ts_core, charger_work);
+	bool connected;
+
+	if (!cd->hw_ops || !cd->hw_ops->charger_on)
+		return;
+
+	connected = goodix_is_psy_online("usb") ||
+		    goodix_is_psy_online("wireless");
+
+	if (cd->charger_state_initialized && connected == cd->charger_connected)
+		return;
+
+	cd->charger_connected = connected;
+	cd->charger_state_initialized = true;
+
+	if (!atomic_read(&cd->suspended))
+		cd->hw_ops->charger_on(cd, connected);
+}
+
+static int goodix_charger_notifier_cb(struct notifier_block *nb,
+				      unsigned long event, void *data)
+{
+	struct goodix_ts_core *cd =
+		container_of(nb, struct goodix_ts_core, charger_notifier);
+	struct power_supply *psy = data;
+
+	if (event != PSY_EVENT_PROP_CHANGED || !psy || !psy->desc)
+		return NOTIFY_OK;
+
+	if (!strcmp(psy->desc->name, "usb") ||
+	    !strcmp(psy->desc->name, "wireless"))
+		schedule_work(&cd->charger_work);
+
+	return NOTIFY_OK;
 }
 
 static void goodix_resume_work(struct work_struct *work)
@@ -2032,7 +2090,8 @@ static void goodix_set_gesture_work(struct work_struct *work)
 	if (target_gesture_type == 0) {
 		goodix_ts_set_irq_wake(core_data, false);
 		hw_ops->irq_enable(core_data, false);
-		hw_ops->gesture(core_data, 0);
+		if (hw_ops->suspend)
+			hw_ops->suspend(core_data);
 		goto exit;
 	}
 
@@ -2340,6 +2399,17 @@ skip_goodix_ts_irq_setup:
 #endif
 	/* inspect init */
 	inspect_module_init();
+
+	if (cd->hw_ops && cd->hw_ops->charger_on) {
+		INIT_WORK(&cd->charger_work, goodix_charger_work);
+		cd->charger_notifier.notifier_call = goodix_charger_notifier_cb;
+		if (power_supply_reg_notifier(&cd->charger_notifier)) {
+			ts_err("failed to register charger notifier");
+			cd->charger_notifier.notifier_call = NULL;
+		} else {
+			schedule_work(&cd->charger_work);
+		}
+	}
 
 	return 0;
 exit:
@@ -2902,6 +2972,11 @@ static int goodix_ts_remove(struct platform_device *pdev)
 	goodix_tools_exit();
 
 	if (core_data->init_stage >= CORE_INIT_STAGE2) {
+		if (core_data->charger_notifier.notifier_call) {
+			power_supply_unreg_notifier(&core_data->charger_notifier);
+			cancel_work_sync(&core_data->charger_work);
+			core_data->charger_notifier.notifier_call = NULL;
+		}
 	#ifdef GOODIX_SUSPEND_GESTURE_ENABLE
 		gesture_module_exit();
 	#endif
