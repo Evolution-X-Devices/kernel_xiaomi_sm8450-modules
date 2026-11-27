@@ -494,7 +494,7 @@ static int brl_send_cmd(struct goodix_ts_core *cd,
 			ts_debug("cmd ack data %*ph",
 				 (int)sizeof(cmd_ack), cmd_ack.buf);
 			if (cmd_ack.ack == CMD_ACK_OK) {
-				msleep(40); // wait for cmd response
+				usleep_range(2000, 2100);
 				return 0;
 			}
 			if (cmd_ack.ack == CMD_ACK_BUSY ||

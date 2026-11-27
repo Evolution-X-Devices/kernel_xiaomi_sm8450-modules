@@ -1271,16 +1271,8 @@ static void goodix_ts_report_finger(struct input_dev *dev,
 
 	for (i = 0; i < GOODIX_MAX_TOUCH; i++) {
 		if (touch_data->coords[i].status == TS_TOUCH) {
-			/*
-				Make sure the Touch function works properly regardless of
-				whether the TouchIC firmware supports the super-resolution
-				scanning function
-			*/
-			if (cd->ic_info.other.screen_max_x > cd->board_data.panel_max_x) {
-				resolution_factor = cd->ic_info.other.screen_max_x / cd->board_data.panel_max_x;
-				touch_data->coords[i].x /= resolution_factor;
-				touch_data->coords[i].y /= resolution_factor;
-			} else {
+			if (cd->ic_info.other.screen_max_x > 0 &&
+			    cd->ic_info.other.screen_max_x < cd->board_data.panel_max_x) {
 				resolution_factor = cd->board_data.panel_max_x / cd->ic_info.other.screen_max_x;
 				touch_data->coords[i].x *= resolution_factor;
 				touch_data->coords[i].y *= resolution_factor;
@@ -1352,7 +1344,10 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 	struct goodix_ext_module *ext_module, *next;
 	struct goodix_ts_event *ts_event = &core_data->ts_event;
 	struct goodix_ts_esd *ts_esd = &core_data->ts_esd;
+	struct pm_qos_request pm_qos_req = { 0 };
 	int ret;
+
+	cpu_latency_qos_add_request(&pm_qos_req, 0);
 
 	ts_esd->irq_status = true;
 	core_data->irq_trig_cnt++;
@@ -1365,7 +1360,7 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 		ret = ext_module->funcs->irq_event(core_data, ext_module);
 		if (ret == EVT_CANCEL_IRQEVT) {
 			mutex_unlock(&goodix_modules.mutex);
-			return IRQ_HANDLED;
+			goto out;
 		}
 	}
 	mutex_unlock(&goodix_modules.mutex);
@@ -1388,6 +1383,8 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 			goodix_ts_request_handle(core_data, ts_event);
 	}
 
+out:
+	cpu_latency_qos_remove_request(&pm_qos_req);
 	return IRQ_HANDLED;
 }
 
@@ -1593,11 +1590,15 @@ static int goodix_ts_input_dev_config(struct goodix_ts_core *core_data)
 	set_bit(BTN_TOOL_FINGER, input_dev->keybit);
 	set_bit(INPUT_PROP_DIRECT, input_dev->propbit);
 
-	/* set input parameters */
-	input_set_abs_params(input_dev, ABS_MT_POSITION_X,
-			     0, ts_bdata->panel_max_x, 0, 0);
-	input_set_abs_params(input_dev, ABS_MT_POSITION_Y,
-			     0, ts_bdata->panel_max_y, 0, 0);
+	/* set input parameters (preserve IC super-resolution when larger than panel_max) */
+	input_set_abs_params(input_dev, ABS_MT_POSITION_X, 0,
+			     max_t(unsigned int, ts_bdata->panel_max_x,
+				   core_data->ic_info.other.screen_max_x),
+			     0, 0);
+	input_set_abs_params(input_dev, ABS_MT_POSITION_Y, 0,
+			     max_t(unsigned int, ts_bdata->panel_max_y,
+				   core_data->ic_info.other.screen_max_y),
+			     0, 0);
 	input_set_abs_params(input_dev, ABS_MT_TOUCH_MAJOR,
 			     0, ts_bdata->panel_max_w, 0, 0);
 #ifdef INPUT_TYPE_B_PROTOCOL
@@ -2111,6 +2112,8 @@ static int goodix_get_mode_value(void *private, enum touch_mode mode)
 		return (ts_core->gesture_type & GESTURE_FOD_PRESS) != 0;
 	case TOUCH_MODE_NONUI_MODE:
 		return ts_core->nonui_enabled ? 2 : 0;
+	case TOUCH_MODE_REPORT_RATE:
+		return ts_core->high_report_rate ? 1 : 0;
 	default:
 		ts_err("handler got mode %d, not implemented", mode);
 		return -EINVAL;
@@ -2135,7 +2138,8 @@ static void goodix_panel_notifier_callback(enum panel_event_notifier_tag tag,
 			notification->notif_data.early_trigger);
 	switch (notification->notif_type) {
 	case DRM_PANEL_EVENT_UNBLANK:
-		if (notification->notif_data.early_trigger) {
+		if (notification->notif_data.early_trigger ||
+		    atomic_read(&core_data->suspended)) {
 			flush_workqueue(core_data->power_wq);
 			queue_work(core_data->power_wq, &core_data->resume_work);
 		}
