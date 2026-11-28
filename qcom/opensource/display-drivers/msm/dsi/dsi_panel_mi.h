@@ -137,6 +137,11 @@ struct dsi_panel_mi {
 	bool underflow_black;
 	u32 dfps_vfp[8];
 	int dfps_vfp_count;
+	u32 dfps_hfp_fps;
+
+	bool need_enter_aod;
+	bool aod_idle_active;
+	bool need_enable_video_trim;
 };
 
 void dsi_panel_mi_parse(struct dsi_panel *panel);
@@ -175,7 +180,13 @@ bool dsi_panel_mi_has_fps_gamma(struct dsi_panel *panel);
 
 void dsi_panel_mi_fps_gamma(struct dsi_panel *panel);
 
+void dsi_panel_mi_pre_aod_in_video(struct dsi_panel *panel);
+
+void dsi_panel_mi_post_aod_in_video(struct dsi_panel *panel);
+
 void dsi_panel_mi_override_dfps_vfp(struct dsi_panel *panel,
 		struct dsi_display_mode *mode);
+
+bool dsi_panel_mi_is_dfps_hfp(struct dsi_panel *panel, u32 fps);
 
 #endif /* _DSI_PANEL_MI_H_ */

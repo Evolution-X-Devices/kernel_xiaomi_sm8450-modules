@@ -9,6 +9,7 @@
 #include <linux/of_gpio.h>
 #include <linux/slab.h>
 #include <linux/soc/qcom/smem.h>
+#include <drm/sde_drm.h>
 #include <video/mipi_display.h>
 
 #include "dsi_panel.h"
@@ -251,6 +252,7 @@ void dsi_panel_mi_parse(struct dsi_panel *panel)
 	    utils->read_u32_array(utils->data, "mi,dfps-vfp", mi->dfps_vfp,
 			mi->dfps_vfp_count))
 		mi->dfps_vfp_count = 0;
+	utils->read_u32(utils->data, "mi,dfps-hfp-fps", &mi->dfps_hfp_fps);
 }
 
 void dsi_panel_mi_parse_cmd_update(struct dsi_panel_cmd_set *set,
@@ -424,16 +426,26 @@ void dsi_panel_mi_reset_state(struct dsi_panel *panel)
 	panel->mi.gamma_updated = false;
 	panel->mi.gamma_pending = false;
 	panel->mi.bl_on = false;
+	panel->mi.need_enter_aod = false;
+	panel->mi.aod_idle_active = false;
+	panel->mi.need_enable_video_trim = false;
 	if (panel->cur_mode)
 		panel->mi.last_fps = panel->cur_mode->timing.refresh_rate;
 }
 
-bool dsi_panel_mi_has_doze(struct dsi_panel *panel)
+static bool dsi_panel_mi_has_cmd(struct dsi_panel *panel,
+		enum dsi_cmd_set_type type)
 {
-	if (!panel->cur_mode || !panel->cur_mode->priv_info)
+	if (!panel->cur_mode || !panel->cur_mode->priv_info ||
+	    type >= DSI_CMD_SET_MAX)
 		return false;
 
-	return panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_MI_DOZE_LBM].count;
+	return panel->cur_mode->priv_info->cmd_sets[type].count > 0;
+}
+
+bool dsi_panel_mi_has_doze(struct dsi_panel *panel)
+{
+	return dsi_panel_mi_has_cmd(panel, DSI_CMD_SET_MI_DOZE_LBM);
 }
 
 static int dsi_panel_mi_set_dbv_lp(struct dsi_panel *panel, u32 dbv)
@@ -502,11 +514,21 @@ int dsi_panel_mi_set_doze(struct dsi_panel *panel, bool doze)
 	}
 
 	if (target != DSI_PANEL_MI_DOZE_OFF && mi->doze_cmd_fps &&
-	    panel->cur_mode->timing.refresh_rate != mi->doze_cmd_fps)
+	    panel->cur_mode->timing.refresh_rate != mi->doze_cmd_fps) {
 		rc = dsi_panel_mi_set_dbv_lp(panel, mi->doze_fallback_dbv[
 				target == DSI_PANEL_MI_DOZE_HBM ? 0 : 1]);
-	else
+	} else if (target != DSI_PANEL_MI_DOZE_OFF &&
+		   panel->cur_mode->timing.refresh_rate == 30 &&
+		   dsi_panel_mi_has_cmd(panel, DSI_CMD_SET_MI_AOD_ENTER) &&
+		   !mi->aod_idle_active) {
+		/*
+		 * Defer doze HBM/LBM brightness until dsi_panel_mi_post_aod_in_video()
+		 * enters Idle Mode (0x39) after the 30 Hz HFP switch completes.
+		 */
+		rc = 0;
+	} else {
 		rc = dsi_panel_tx_cmd_set(panel, type);
+	}
 	if (rc)
 		DSI_ERR("[%s] failed to set doze mode %d, rc=%d\n",
 				panel->name, target, rc);
@@ -823,6 +845,11 @@ bool dsi_panel_mi_has_fps_gamma(struct dsi_panel *panel)
 	if (!panel->cur_mode || !panel->cur_mode->priv_info)
 		return false;
 
+	if (panel->cur_mode->timing.refresh_rate == 30)
+		return dsi_panel_mi_has_cmd(panel, DSI_CMD_SET_MI_AOD_ENTER) ||
+				dsi_panel_mi_has_cmd(panel,
+					DSI_CMD_SET_MI_AOD_DISABLE_VIDEO_TRIM);
+
 	type = dsi_panel_mi_fps_gamma_type(panel);
 
 	return type != DSI_CMD_SET_MAX &&
@@ -832,11 +859,111 @@ bool dsi_panel_mi_has_fps_gamma(struct dsi_panel *panel)
 /* Called with panel_lock held, after switching the video mode refresh rate */
 void dsi_panel_mi_fps_gamma(struct dsi_panel *panel)
 {
-	if (!panel->panel_initialized || !dsi_panel_mi_has_fps_gamma(panel))
+	struct dsi_panel_mi *mi = &panel->mi;
+	u32 fps;
+
+	if (!panel->panel_initialized || !panel->cur_mode ||
+	    !panel->cur_mode->priv_info)
 		return;
 
-	if (dsi_panel_tx_cmd_set(panel, dsi_panel_mi_fps_gamma_type(panel)))
+	fps = panel->cur_mode->timing.refresh_rate;
+	if (fps == 30) {
+		if (dsi_panel_mi_has_cmd(panel,
+				DSI_CMD_SET_MI_AOD_DISABLE_VIDEO_TRIM)) {
+			if (dsi_panel_tx_cmd_set(panel,
+					DSI_CMD_SET_MI_AOD_DISABLE_VIDEO_TRIM))
+				DSI_ERR("[%s] failed to disable aod video trim\n",
+						panel->name);
+		}
+		if (dsi_panel_mi_has_cmd(panel, DSI_CMD_SET_MI_AOD_ENTER))
+			mi->need_enter_aod = true;
+		mi->last_fps = fps;
+		return;
+	}
+
+	if (dsi_panel_mi_has_fps_gamma(panel) &&
+	    dsi_panel_tx_cmd_set(panel, dsi_panel_mi_fps_gamma_type(panel)))
 		DSI_ERR("[%s] failed to switch fps gamma\n", panel->name);
+
+	mi->last_fps = fps;
+}
+
+void dsi_panel_mi_pre_aod_in_video(struct dsi_panel *panel)
+{
+	struct dsi_panel_mi *mi;
+
+	if (!panel)
+		return;
+
+	mi = &panel->mi;
+	mutex_lock(&panel->panel_lock);
+	if (!panel->panel_initialized || !panel->cur_mode ||
+	    !panel->cur_mode->priv_info)
+		goto unlock;
+
+	if (panel->cur_mode->timing.refresh_rate != 30 &&
+	    (mi->last_fps == 30 || mi->aod_idle_active)) {
+		if (dsi_panel_mi_has_cmd(panel, DSI_CMD_SET_MI_AOD_EXIT)) {
+			if (dsi_panel_tx_cmd_set(panel,
+					DSI_CMD_SET_MI_AOD_EXIT))
+				DSI_ERR("[%s] failed to exit aod idle mode\n",
+						panel->name);
+		}
+		mi->need_enter_aod = false;
+		mi->aod_idle_active = false;
+		if (dsi_panel_mi_has_cmd(panel,
+				DSI_CMD_SET_MI_AOD_ENABLE_VIDEO_TRIM))
+			mi->need_enable_video_trim = true;
+	}
+unlock:
+	mutex_unlock(&panel->panel_lock);
+}
+
+void dsi_panel_mi_post_aod_in_video(struct dsi_panel *panel)
+{
+	struct dsi_panel_mi *mi;
+
+	if (!panel)
+		return;
+
+	mi = &panel->mi;
+	mutex_lock(&panel->panel_lock);
+	if (!panel->panel_initialized || !panel->cur_mode ||
+	    !panel->cur_mode->priv_info)
+		goto unlock;
+
+	if (panel->cur_mode->timing.refresh_rate == 30 &&
+	    mi->need_enter_aod && !mi->aod_idle_active &&
+	    (panel->power_mode == SDE_MODE_DPMS_LP1 ||
+	     panel->power_mode == SDE_MODE_DPMS_LP2)) {
+		if (dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_AOD_ENTER)) {
+			DSI_ERR("[%s] failed to enter aod idle mode\n",
+					panel->name);
+		} else {
+			mi->aod_idle_active = true;
+			/* Re-apply doze brightness after Idle Mode On (0x39) */
+			if (mi->doze &&
+			    mi->doze_active != DSI_PANEL_MI_DOZE_OFF) {
+				enum dsi_cmd_set_type doze_type =
+					mi->doze_active == DSI_PANEL_MI_DOZE_HBM ?
+						DSI_CMD_SET_MI_DOZE_HBM :
+						DSI_CMD_SET_MI_DOZE_LBM;
+				if (dsi_panel_tx_cmd_set(panel, doze_type))
+					DSI_ERR("[%s] failed to reapply doze brightness\n",
+							panel->name);
+			}
+		}
+		mi->need_enter_aod = false;
+	} else if (mi->need_enable_video_trim &&
+		   panel->power_mode == SDE_MODE_DPMS_ON) {
+		if (dsi_panel_tx_cmd_set(panel,
+				DSI_CMD_SET_MI_AOD_ENABLE_VIDEO_TRIM))
+			DSI_ERR("[%s] failed to enable aod video trim\n",
+					panel->name);
+		mi->need_enable_video_trim = false;
+	}
+unlock:
+	mutex_unlock(&panel->panel_lock);
 }
 
 void dsi_panel_mi_override_dfps_vfp(struct dsi_panel *panel,
@@ -848,4 +975,9 @@ void dsi_panel_mi_override_dfps_vfp(struct dsi_panel *panel,
 	for (i = 0; i < mi->dfps_vfp_count; i += 2)
 		if (mode->timing.refresh_rate == mi->dfps_vfp[i])
 			mode->timing.v_front_porch = mi->dfps_vfp[i + 1];
+}
+
+bool dsi_panel_mi_is_dfps_hfp(struct dsi_panel *panel, u32 fps)
+{
+	return panel && panel->mi.dfps_hfp_fps && fps == panel->mi.dfps_hfp_fps;
 }

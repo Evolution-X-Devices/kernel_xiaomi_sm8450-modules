@@ -1935,6 +1935,10 @@ const char *cmd_set_prop_map[DSI_CMD_SET_MAX] = {
 	"mi,mdss-dsi-fps-60-gamma-command",
 	"mi,mdss-dsi-fps-90-gamma-command",
 	"mi,mdss-dsi-fps-120-gamma-command",
+	"mi,mdss-dsi-aod-enter-command",
+	"mi,mdss-dsi-aod-exit-command",
+	"mi,mdss-dsi-aod-enable-video-trim-command",
+	"mi,mdss-dsi-aod-disable-video-trim-command",
 };
 
 const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
@@ -1984,6 +1988,10 @@ const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
 	"mi,mdss-dsi-fps-60-gamma-command-state",
 	"mi,mdss-dsi-fps-90-gamma-command-state",
 	"mi,mdss-dsi-fps-120-gamma-command-state",
+	"mi,mdss-dsi-aod-enter-command-state",
+	"mi,mdss-dsi-aod-exit-command-state",
+	"mi,mdss-dsi-aod-enable-video-trim-command-state",
+	"mi,mdss-dsi-aod-disable-video-trim-command-state",
 };
 
 int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt)

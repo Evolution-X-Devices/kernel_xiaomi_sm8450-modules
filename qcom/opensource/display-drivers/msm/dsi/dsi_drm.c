@@ -1381,6 +1381,8 @@ int dsi_conn_post_kickoff(struct drm_connector *connector,
 			dsi_ctrl_setup_avr(display->ctrl[i].ctrl, enable);
 	}
 
+	dsi_panel_mi_post_aod_in_video(display->panel);
+
 	return 0;
 }
 

@@ -4380,6 +4380,7 @@ static bool dsi_display_is_seamless_dfps_possible(
 		const enum dsi_dfps_type dfps_type)
 {
 	struct dsi_display_mode *cur;
+	bool mixed_hfp;
 
 	if (!display || !tgt || !display->panel) {
 		DSI_ERR("Invalid params\n");
@@ -4387,6 +4388,10 @@ static bool dsi_display_is_seamless_dfps_possible(
 	}
 
 	cur = display->panel->cur_mode;
+	mixed_hfp = dsi_panel_mi_is_dfps_hfp(display->panel,
+			cur->timing.refresh_rate) ||
+		    dsi_panel_mi_is_dfps_hfp(display->panel,
+			tgt->timing.refresh_rate);
 
 	if (cur->timing.h_active != tgt->timing.h_active) {
 		DSI_DEBUG("timing.h_active differs %d %d\n",
@@ -4412,7 +4417,7 @@ static bool dsi_display_is_seamless_dfps_possible(
 		DSI_DEBUG("timing.h_front_porch differs %d %d\n",
 				cur->timing.h_front_porch,
 				tgt->timing.h_front_porch);
-		if (dfps_type != DSI_DFPS_IMMEDIATE_HFP)
+		if (dfps_type != DSI_DFPS_IMMEDIATE_HFP && !mixed_hfp)
 			return false;
 	}
 
@@ -4450,7 +4455,7 @@ static bool dsi_display_is_seamless_dfps_possible(
 		DSI_DEBUG("timing.v_front_porch differs %d %d\n",
 				cur->timing.v_front_porch,
 				tgt->timing.v_front_porch);
-		if (dfps_type != DSI_DFPS_IMMEDIATE_VFP)
+		if (dfps_type != DSI_DFPS_IMMEDIATE_VFP && !mixed_hfp)
 			return false;
 	}
 
@@ -4994,6 +4999,7 @@ static int dsi_display_get_dfps_timing(struct dsi_display *display,
 	struct dsi_display_mode per_ctrl_mode;
 	struct dsi_mode_info *timing;
 	struct dsi_ctrl *m_ctrl;
+	enum dsi_dfps_type dfps_type;
 
 	int rc = 0;
 
@@ -5009,12 +5015,16 @@ static int dsi_display_get_dfps_timing(struct dsi_display *display,
 		return -EINVAL;
 	}
 
+	dfps_type = dsi_panel_mi_is_dfps_hfp(display->panel,
+			adj_mode->timing.refresh_rate) ?
+			DSI_DFPS_IMMEDIATE_HFP : dfps_caps.type;
+
 	per_ctrl_mode = *adj_mode;
 	adjust_timing_by_ctrl_count(display, &per_ctrl_mode);
 
 	if (!curr_refresh_rate) {
 		if (!dsi_display_is_seamless_dfps_possible(display,
-				&per_ctrl_mode, dfps_caps.type)) {
+				&per_ctrl_mode, dfps_type)) {
 			DSI_ERR("seamless dynamic fps not supported for mode\n");
 			return -EINVAL;
 		}
@@ -5029,7 +5039,7 @@ static int dsi_display_get_dfps_timing(struct dsi_display *display,
 	/* TODO: Remove this direct reference to the dsi_ctrl */
 	timing = &per_ctrl_mode.timing;
 
-	switch (dfps_caps.type) {
+	switch (dfps_type) {
 	case DSI_DFPS_IMMEDIATE_VFP:
 		rc = dsi_display_dfps_calc_front_porch(
 				curr_refresh_rate,
@@ -8557,6 +8567,8 @@ int dsi_display_pre_kickoff(struct drm_connector *connector,
 	/* check and setup MISR */
 	if (display->misr_enable)
 		_dsi_display_setup_misr(display);
+
+	dsi_panel_mi_pre_aod_in_video(display->panel);
 
 	/* dynamic DSI clock setting */
 	if (atomic_read(&display->clkrate_change_pending) && force_update_dsi_clocks) {
