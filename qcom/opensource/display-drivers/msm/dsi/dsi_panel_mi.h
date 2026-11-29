@@ -76,6 +76,8 @@ enum dsi_panel_mi_doze {
  * @underflow_black: Show black instead of blue on video mode underflows.
  * @dfps_vfp:     <fps vfp> pairs overriding the dynamic fps front porches.
  * @dfps_vfp_count: Number of u32 in @dfps_vfp.
+ * @dfps_hfp_fps: Refresh rate using HFP dynamic fps instead of VFP, 0 if unused.
+ * @fps_gamma_post_kickoff: Send video mode fps gamma commands after kickoff.
  */
 struct dsi_panel_mi {
 	bool hbm_reg53;
@@ -138,6 +140,7 @@ struct dsi_panel_mi {
 	u32 dfps_vfp[8];
 	int dfps_vfp_count;
 	u32 dfps_hfp_fps;
+	bool fps_gamma_post_kickoff;
 
 	bool need_enter_aod;
 	bool aod_idle_active;
@@ -177,6 +180,8 @@ void dsi_panel_mi_read_batch(struct dsi_panel *panel);
 void dsi_panel_mi_update_on_cmds(struct dsi_panel *panel);
 
 bool dsi_panel_mi_has_fps_gamma(struct dsi_panel *panel);
+
+bool dsi_panel_mi_fps_gamma_post_kickoff(struct dsi_panel *panel);
 
 void dsi_panel_mi_fps_gamma(struct dsi_panel *panel);
 

@@ -253,6 +253,8 @@ void dsi_panel_mi_parse(struct dsi_panel *panel)
 			mi->dfps_vfp_count))
 		mi->dfps_vfp_count = 0;
 	utils->read_u32(utils->data, "mi,dfps-hfp-fps", &mi->dfps_hfp_fps);
+	mi->fps_gamma_post_kickoff = utils->read_bool(utils->data,
+			"mi,fps-gamma-post-kickoff");
 }
 
 void dsi_panel_mi_parse_cmd_update(struct dsi_panel_cmd_set *set,
@@ -854,6 +856,11 @@ bool dsi_panel_mi_has_fps_gamma(struct dsi_panel *panel)
 
 	return type != DSI_CMD_SET_MAX &&
 			panel->cur_mode->priv_info->cmd_sets[type].count;
+}
+
+bool dsi_panel_mi_fps_gamma_post_kickoff(struct dsi_panel *panel)
+{
+	return panel && panel->mi.fps_gamma_post_kickoff;
 }
 
 /* Called with panel_lock held, after switching the video mode refresh rate */

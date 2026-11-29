@@ -5088,7 +5088,8 @@ static void _sde_encoder_vid_wait_for_active(struct sde_encoder_virt *sde_enc)
 }
 
 /* Xiaomi video mode panels need a gamma update matching the new refresh rate */
-static void _sde_encoder_mi_fps_gamma(struct sde_encoder_virt *sde_enc)
+static struct dsi_panel *_sde_encoder_mi_fps_gamma_pre(
+		struct sde_encoder_virt *sde_enc)
 {
 	struct drm_bridge *bridge;
 	struct dsi_bridge *c_bridge;
@@ -5096,23 +5097,41 @@ static void _sde_encoder_mi_fps_gamma(struct sde_encoder_virt *sde_enc)
 
 	if (sde_enc->disp_info.intf_type != DRM_MODE_CONNECTOR_DSI ||
 	    !sde_encoder_check_curr_mode(&sde_enc->base, MSM_DISPLAY_VIDEO_MODE))
-		return;
+		return NULL;
 
 	bridge = drm_bridge_chain_get_first_bridge(&sde_enc->base);
 	if (!bridge)
-		return;
+		return NULL;
 
 	c_bridge = container_of(bridge, struct dsi_bridge, base);
 	if (!c_bridge->display || !c_bridge->display->panel ||
 	    !(c_bridge->dsi_mode.dsi_mode_flags & DSI_MODE_FLAG_VRR))
-		return;
+		return NULL;
 
 	panel = c_bridge->display->panel;
+	if (dsi_panel_mi_fps_gamma_post_kickoff(panel)) {
+		_sde_encoder_vid_wait_for_active(sde_enc);
+		return panel;
+	}
+
 	mutex_lock(&panel->panel_lock);
 	if (dsi_panel_mi_has_fps_gamma(panel)) {
 		_sde_encoder_vid_wait_for_active(sde_enc);
 		dsi_panel_mi_fps_gamma(panel);
 	}
+	mutex_unlock(&panel->panel_lock);
+
+	return NULL;
+}
+
+static void _sde_encoder_mi_fps_gamma_post(struct dsi_panel *panel)
+{
+	if (!panel)
+		return;
+
+	mutex_lock(&panel->panel_lock);
+	if (dsi_panel_mi_has_fps_gamma(panel))
+		dsi_panel_mi_fps_gamma(panel);
 	mutex_unlock(&panel->panel_lock);
 }
 
@@ -5121,6 +5140,7 @@ void sde_encoder_kickoff(struct drm_encoder *drm_enc, bool config_changed)
 	struct sde_encoder_virt *sde_enc;
 	struct sde_encoder_phys *phys;
 	struct sde_kms *sde_kms;
+	struct dsi_panel *post_gamma_panel;
 	unsigned int i;
 
 	if (!drm_enc) {
@@ -5153,7 +5173,7 @@ void sde_encoder_kickoff(struct drm_encoder *drm_enc, bool config_changed)
 	}
 	if (sde_enc->cur_master)
 		_sde_encoder_update_retire_txq(sde_enc->cur_master, sde_kms);
-	_sde_encoder_mi_fps_gamma(sde_enc);
+	post_gamma_panel = _sde_encoder_mi_fps_gamma_pre(sde_enc);
 
 	/* All phys encs are ready to go, trigger the kickoff */
 	_sde_encoder_kickoff_phys(sde_enc, config_changed);
@@ -5168,6 +5188,8 @@ void sde_encoder_kickoff(struct drm_encoder *drm_enc, bool config_changed)
 	if (sde_enc->autorefresh_solver_disable &&
 			!_sde_encoder_is_autorefresh_enabled(sde_enc))
 		_sde_encoder_update_rsc_client(drm_enc, true);
+
+	_sde_encoder_mi_fps_gamma_post(post_gamma_panel);
 
 	SDE_ATRACE_END("encoder_kickoff");
 }
