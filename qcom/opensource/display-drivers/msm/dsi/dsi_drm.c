@@ -433,12 +433,13 @@ static bool _dsi_bridge_mode_validate_and_fixup(struct drm_bridge *bridge,
 	}
 
 	/*
-	 * DMS Flag if set during active changed condition cannot be
-	 * treated as seamless. Hence, removing DMS flag in such cases.
+	 * DMS/VRR flags if set during active changed condition cannot be
+	 * treated as seamless. Removing them lets power transitions such as
+	 * DOZE <-> OFF perform a full modeset instead of failing with -EINVAL.
 	 */
-	if ((adj_mode->dsi_mode_flags & DSI_MODE_FLAG_DMS) &&
-			crtc_state->active_changed)
-		adj_mode->dsi_mode_flags &= ~DSI_MODE_FLAG_DMS;
+	if (crtc_state->active_changed)
+		adj_mode->dsi_mode_flags &= ~(DSI_MODE_FLAG_DMS |
+					      DSI_MODE_FLAG_VRR);
 
 	/* No DMS/VRR when drm pipeline is changing */
 	if (!dsi_display_mode_match(&cur_dsi_mode, adj_mode,

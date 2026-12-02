@@ -144,6 +144,7 @@ struct dsi_panel_mi {
 
 	bool need_enter_aod;
 	bool aod_idle_active;
+	bool video_trim_disabled;
 	bool need_enable_video_trim;
 };
 
