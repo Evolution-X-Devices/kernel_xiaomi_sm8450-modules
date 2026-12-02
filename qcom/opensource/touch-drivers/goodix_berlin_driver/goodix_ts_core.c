@@ -1344,10 +1344,7 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 	struct goodix_ext_module *ext_module, *next;
 	struct goodix_ts_event *ts_event = &core_data->ts_event;
 	struct goodix_ts_esd *ts_esd = &core_data->ts_esd;
-	struct pm_qos_request pm_qos_req = { 0 };
 	int ret;
-
-	cpu_latency_qos_add_request(&pm_qos_req, 0);
 
 	ts_esd->irq_status = true;
 	core_data->irq_trig_cnt++;
@@ -1360,7 +1357,7 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 		ret = ext_module->funcs->irq_event(core_data, ext_module);
 		if (ret == EVT_CANCEL_IRQEVT) {
 			mutex_unlock(&goodix_modules.mutex);
-			goto out;
+			return IRQ_HANDLED;
 		}
 	}
 	mutex_unlock(&goodix_modules.mutex);
@@ -1383,8 +1380,6 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 			goodix_ts_request_handle(core_data, ts_event);
 	}
 
-out:
-	cpu_latency_qos_remove_request(&pm_qos_req);
 	return IRQ_HANDLED;
 }
 
@@ -2056,7 +2051,7 @@ static int goodix_charger_notifier_cb(struct notifier_block *nb,
 
 	if (!strcmp(psy->desc->name, "usb") ||
 	    !strcmp(psy->desc->name, "wireless"))
-		schedule_work(&cd->charger_work);
+		queue_work(cd->power_wq, &cd->charger_work);
 
 	return NOTIFY_OK;
 }
@@ -2197,9 +2192,10 @@ static void goodix_panel_notifier_callback(enum panel_event_notifier_tag tag,
 			notification->notif_data.early_trigger);
 	switch (notification->notif_type) {
 	case DRM_PANEL_EVENT_UNBLANK:
-		if (notification->notif_data.early_trigger ||
-		    atomic_read(&core_data->suspended)) {
+		if (notification->notif_data.early_trigger) {
 			flush_workqueue(core_data->power_wq);
+			queue_work(core_data->power_wq, &core_data->resume_work);
+		} else if (atomic_read(&core_data->suspended)) {
 			queue_work(core_data->power_wq, &core_data->resume_work);
 		}
 		break;
@@ -2407,7 +2403,7 @@ skip_goodix_ts_irq_setup:
 			ts_err("failed to register charger notifier");
 			cd->charger_notifier.notifier_call = NULL;
 		} else {
-			schedule_work(&cd->charger_work);
+			queue_work(cd->power_wq, &cd->charger_work);
 		}
 	}
 
@@ -2858,6 +2854,7 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	}
 
 	core_data->bus = bus_interface;
+	mutex_init(&core_data->cmd_lock);
 
 	if (IS_ENABLED(CONFIG_OF) && bus_interface->dev->of_node) {
 		/* parse devicetree property */

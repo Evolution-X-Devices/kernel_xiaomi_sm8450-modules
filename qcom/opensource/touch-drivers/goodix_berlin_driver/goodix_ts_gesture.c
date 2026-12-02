@@ -316,7 +316,7 @@ static int gsx_gesture_before_suspend(struct goodix_ts_core *cd,
 	int ret;
 	const struct goodix_ts_hw_ops *hw_ops = cd->hw_ops;
 
-	if (cd->gesture_type == 0)
+	if (cd->gesture_type == 0 || cd->nonui_enabled)
 		return EVT_CONTINUE;
 
 	ret = hw_ops->gesture(cd, cd->gesture_type);
@@ -338,7 +338,7 @@ static int gsx_gesture_before_resume(struct goodix_ts_core *cd,
 
 	goodix_ts_set_irq_wake(cd, false);
 
-	if (cd->gesture_type == 0)
+	if (cd->gesture_type == 0 || cd->nonui_enabled)
 		return EVT_CONTINUE;
 
 	hw_ops->reset(cd, GOODIX_NORMAL_RESET_DELAY_MS);

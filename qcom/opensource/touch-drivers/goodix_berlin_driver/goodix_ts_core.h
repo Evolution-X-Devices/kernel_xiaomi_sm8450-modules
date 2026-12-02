@@ -32,7 +32,6 @@
 #include <linux/kthread.h>
 #include <linux/delay.h>
 #include <linux/mutex.h>
-#include <linux/pm_qos.h>
 #include <linux/power_supply.h>
 #include <linux/platform_device.h>
 #include <linux/input.h>
@@ -584,6 +583,8 @@ struct goodix_ts_core {
 	struct work_struct charger_work;
 	bool charger_connected;
 	bool charger_state_initialized;
+
+	struct mutex cmd_lock;
 
 	bool nonui_enabled;
 	bool high_report_rate;

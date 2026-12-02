@@ -502,13 +502,14 @@ static int brl_send_cmd(struct goodix_ts_core *cd,
 		CHECKSUM_MODE_U8_LE);
 	ts_debug("cmd data %*ph", cmd->len, &(cmd->buf[2]));
 
+	mutex_lock(&cd->cmd_lock);
 	retry = 0;
 	while (retry++ < GOODIX_CMD_RETRY) {
 		ret = hw_ops->write(cd, misc->cmd_addr,
 				    cmd->buf, sizeof(*cmd));
 		if (ret < 0) {
 			ts_err("failed write command");
-			return ret;
+			goto out_unlock;
 		}
 		for (i = 0; i < GOODIX_CMD_RETRY; i++) {
 			/* check command result */
@@ -516,13 +517,14 @@ static int brl_send_cmd(struct goodix_ts_core *cd,
 				cmd_ack.buf, sizeof(cmd_ack));
 			if (ret < 0) {
 				ts_err("failed read command ack, %d", ret);
-				return ret;
+				goto out_unlock;
 			}
 			ts_debug("cmd ack data %*ph",
 				 (int)sizeof(cmd_ack), cmd_ack.buf);
 			if (cmd_ack.ack == CMD_ACK_OK) {
 				usleep_range(2000, 2100);
-				return 0;
+				ret = 0;
+				goto out_unlock;
 			}
 			if (cmd_ack.ack == CMD_ACK_BUSY ||
 				cmd_ack.ack == 0x00) {
@@ -536,7 +538,10 @@ static int brl_send_cmd(struct goodix_ts_core *cd,
 		}
 	}
 	ts_err("failed get valid cmd ack");
-	return -EINVAL;
+	ret = -EINVAL;
+out_unlock:
+	mutex_unlock(&cd->cmd_lock);
+	return ret;
 }
 
 #pragma  pack(1)
