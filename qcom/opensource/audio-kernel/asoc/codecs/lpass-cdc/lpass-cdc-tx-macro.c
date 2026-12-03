@@ -132,12 +132,14 @@ struct lpass_cdc_tx_macro_priv {
 	bool dapm_mclk_enable;
 	struct mutex mclk_lock;
 	struct mutex wlock;
+	struct mutex hs_mute_lock;
 	struct snd_soc_component *component;
 	struct hpf_work tx_hpf_work[NUM_DECIMATORS];
 	struct tx_mute_work tx_mute_dwork[NUM_DECIMATORS];
 	struct delayed_work tx_hs_unmute_dwork;
 	u16 dmic_clk_div;
 	u16 reg_before_mute;
+	bool hs_muted;
 	u32 version;
 	unsigned long active_ch_mask[LPASS_CDC_TX_MACRO_MAX_DAIS];
 	unsigned long active_ch_cnt[LPASS_CDC_TX_MACRO_MAX_DAIS];
@@ -676,9 +678,14 @@ static void tx_macro_hs_unmute_dwork(struct work_struct *work)
 		container_of(delayed_work, struct lpass_cdc_tx_macro_priv,
 			     tx_hs_unmute_dwork);
 	component = lpass_cdc_tx_priv->component;
-	snd_soc_component_update_bits(component, LPASS_CDC_TX0_TX_VOL_CTL, 0xff,
-				      lpass_cdc_tx_priv->reg_before_mute);
+	mutex_lock(&lpass_cdc_tx_priv->hs_mute_lock);
+	if (lpass_cdc_tx_priv->hs_muted) {
+		snd_soc_component_update_bits(component, LPASS_CDC_TX0_TX_VOL_CTL, 0xff,
+					      lpass_cdc_tx_priv->reg_before_mute);
+		lpass_cdc_tx_priv->hs_muted = false;
+	}
 	reg_val = snd_soc_component_read(component, LPASS_CDC_TX0_TX_VOL_CTL);
+	mutex_unlock(&lpass_cdc_tx_priv->hs_mute_lock);
 	dev_info(lpass_cdc_tx_priv->dev,
 		 "%s: the reg value after unmute is: %#x \n", __func__,
 		 reg_val);
@@ -693,17 +700,23 @@ void lpass_cdc_tx_macro_mute_hs(void)
 		return;
 
 	component = g_lpass_cdc_tx_priv->component;
-	g_lpass_cdc_tx_priv->reg_before_mute =
-		snd_soc_component_read(component, LPASS_CDC_TX0_TX_VOL_CTL);
-	dev_info(component->dev, "%s: the reg value before mute is: %#x \n",
-		 __func__, g_lpass_cdc_tx_priv->reg_before_mute);
+	cancel_delayed_work_sync(&g_lpass_cdc_tx_priv->tx_hs_unmute_dwork);
+	mutex_lock(&g_lpass_cdc_tx_priv->hs_mute_lock);
+	if (!g_lpass_cdc_tx_priv->hs_muted) {
+		g_lpass_cdc_tx_priv->reg_before_mute =
+			snd_soc_component_read(component, LPASS_CDC_TX0_TX_VOL_CTL);
+		g_lpass_cdc_tx_priv->hs_muted = true;
+		dev_info(component->dev, "%s: the reg value before mute is: %#x \n",
+			 __func__, g_lpass_cdc_tx_priv->reg_before_mute);
+	}
 	snd_soc_component_update_bits(component, LPASS_CDC_TX0_TX_VOL_CTL, 0xff,
 				      0xac);
 	reg_val = snd_soc_component_read(component, LPASS_CDC_TX0_TX_VOL_CTL);
-	dev_info(component->dev, "%s: the reg value after mute is: %#x \n",
-		 __func__, reg_val);
 	schedule_delayed_work(&g_lpass_cdc_tx_priv->tx_hs_unmute_dwork,
 			      msecs_to_jiffies(tx_unmute_delay));
+	mutex_unlock(&g_lpass_cdc_tx_priv->hs_mute_lock);
+	dev_info(component->dev, "%s: the reg value after mute is: %#x \n",
+		 __func__, reg_val);
 	return;
 }
 EXPORT_SYMBOL(lpass_cdc_tx_macro_mute_hs);
@@ -2139,6 +2152,7 @@ static int lpass_cdc_tx_macro_probe(struct platform_device *pdev)
 
 	mutex_init(&tx_priv->mclk_lock);
 	mutex_init(&tx_priv->wlock);
+	mutex_init(&tx_priv->hs_mute_lock);
 	lpass_cdc_tx_macro_init_ops(&ops, tx_io_base);
 	ops.clk_id_req = TX_CORE_CLK;
 	ops.default_clk_id = TX_CORE_CLK;
@@ -2158,6 +2172,7 @@ static int lpass_cdc_tx_macro_probe(struct platform_device *pdev)
 err_reg_macro:
 	mutex_destroy(&tx_priv->mclk_lock);
 	mutex_destroy(&tx_priv->wlock);
+	mutex_destroy(&tx_priv->hs_mute_lock);
 	return ret;
 }
 
@@ -2170,10 +2185,12 @@ static int lpass_cdc_tx_macro_remove(struct platform_device *pdev)
 	if (!tx_priv)
 		return -EINVAL;
 
+	cancel_delayed_work_sync(&tx_priv->tx_hs_unmute_dwork);
 	pm_runtime_disable(&pdev->dev);
 	pm_runtime_set_suspended(&pdev->dev);
 	mutex_destroy(&tx_priv->mclk_lock);
 	mutex_destroy(&tx_priv->wlock);
+	mutex_destroy(&tx_priv->hs_mute_lock);
 	lpass_cdc_unregister_macro(&pdev->dev, TX_MACRO);
 	return 0;
 }
