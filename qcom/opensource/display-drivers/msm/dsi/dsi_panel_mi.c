@@ -576,13 +576,14 @@ int dsi_panel_mi_set_doze(struct dsi_panel *panel, bool doze)
 		}
 		rc = dsi_panel_tx_cmd_set(panel, type);
 	}
-	if (rc)
+	if (rc) {
 		DSI_ERR("[%s] failed to set doze mode %d, rc=%d\n",
 				panel->name, target, rc);
-	else if (target == DSI_PANEL_MI_DOZE_OFF)
-		dsi_panel_mi_queue_dimming(panel);
-
-	mi->doze_active = target;
+	} else {
+		if (target == DSI_PANEL_MI_DOZE_OFF)
+			dsi_panel_mi_queue_dimming(panel);
+		mi->doze_active = target;
+	}
 
 	return rc;
 }

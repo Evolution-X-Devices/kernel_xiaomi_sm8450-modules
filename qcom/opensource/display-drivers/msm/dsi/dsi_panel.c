@@ -4631,6 +4631,9 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 
 	if (panel->mi.hbm_reg53 || dsi_panel_mi_has_doze(panel))
 		dsi_panel_update_backlight(panel, panel->mi.last_bl_lvl);
+
+	if (!rc)
+		dsi_panel_mi_esd_irq_ctrl(panel, true);
 exit:
 	mutex_unlock(&panel->panel_lock);
 	return rc;

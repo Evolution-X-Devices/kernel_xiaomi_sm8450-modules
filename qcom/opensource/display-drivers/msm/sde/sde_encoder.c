@@ -5109,7 +5109,7 @@ static struct dsi_panel *_sde_encoder_mi_fps_gamma_pre(
 		return NULL;
 
 	panel = c_bridge->display->panel;
-	if (dsi_panel_mi_fps_gamma_post_kickoff(panel)) {
+	{
 		bool has_gamma;
 
 		mutex_lock(&panel->panel_lock);
@@ -5117,15 +5117,17 @@ static struct dsi_panel *_sde_encoder_mi_fps_gamma_pre(
 		mutex_unlock(&panel->panel_lock);
 		if (!has_gamma)
 			return NULL;
+	}
+
+	if (dsi_panel_mi_fps_gamma_post_kickoff(panel)) {
 		_sde_encoder_vid_wait_for_active(sde_enc);
 		return panel;
 	}
 
+	_sde_encoder_vid_wait_for_active(sde_enc);
 	mutex_lock(&panel->panel_lock);
-	if (dsi_panel_mi_has_fps_gamma(panel)) {
-		_sde_encoder_vid_wait_for_active(sde_enc);
+	if (dsi_panel_mi_has_fps_gamma(panel))
 		dsi_panel_mi_fps_gamma(panel);
-	}
 	mutex_unlock(&panel->panel_lock);
 
 	return NULL;

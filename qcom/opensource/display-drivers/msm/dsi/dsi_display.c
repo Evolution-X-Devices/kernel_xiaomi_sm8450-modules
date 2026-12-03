@@ -8822,23 +8822,29 @@ int dsi_display_post_enable(struct dsi_display *display)
 				display->name, rc);
 	}
 
-	dsi_panel_acquire_panel_lock(display->panel);
-	dsi_panel_mi_esd_irq_ctrl(display->panel, true);
-	dsi_panel_release_panel_lock(display->panel);
-	dsi_display_mi_set_allowed(display, true);
-
 	/*
 	 * The connector assumes the panel starts in DPMS_ON, so the first
 	 * commit after boot (continuous splash) never calls set_power(ON).
-	 * Report the panel as on once it is enabled from the off state.
-	 * Skip it when the new state is LP1/LP2 (off -> doze): set_power()
+	 * Update power_mode under panel_lock before re-enabling the ESD IRQ
+	 * so an immediate ESD interrupt sees DPMS_ON, and notify once out of
+	 * panel_lock. Skip when entering LP1/LP2 (off -> doze): set_power()
 	 * runs after this and reports the LP mode directly.
 	 */
-	if (display->panel->power_mode == SDE_MODE_DPMS_OFF &&
-	    sde_connector_get_lp(display->drm_conn) == SDE_MODE_DPMS_ON) {
-		display->panel->power_mode = SDE_MODE_DPMS_ON;
-		dsi_display_mi_notify(display, DSI_DISPLAY_MI_POWER,
-				SDE_MODE_DPMS_ON);
+	{
+		bool notify_on = false;
+
+		dsi_panel_acquire_panel_lock(display->panel);
+		if (display->panel->power_mode == SDE_MODE_DPMS_OFF &&
+		    sde_connector_get_lp(display->drm_conn) == SDE_MODE_DPMS_ON) {
+			display->panel->power_mode = SDE_MODE_DPMS_ON;
+			notify_on = true;
+		}
+		dsi_panel_mi_esd_irq_ctrl(display->panel, true);
+		dsi_panel_release_panel_lock(display->panel);
+		dsi_display_mi_set_allowed(display, true);
+		if (notify_on)
+			dsi_display_mi_notify(display, DSI_DISPLAY_MI_POWER,
+					SDE_MODE_DPMS_ON);
 	}
 
 	/* remove the clk vote for CMD mode panels */
