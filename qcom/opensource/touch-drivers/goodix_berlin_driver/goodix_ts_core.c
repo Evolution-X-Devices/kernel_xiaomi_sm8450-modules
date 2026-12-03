@@ -1854,6 +1854,7 @@ static int goodix_ts_suspend(struct goodix_ts_core *core_data)
 
 	ts_info("Suspend start");
 	atomic_set(&core_data->suspended, 1);
+	cancel_delayed_work(&core_data->gesture_work);
 	/* disable irq */
 	hw_ops->irq_enable(core_data, false);
 
@@ -1936,10 +1937,11 @@ static int goodix_ts_resume(struct goodix_ts_core *core_data)
 	atomic_set(&core_data->suspended, 0);
 
 	/*
-	 * A gesture work queued while suspended may still be running and
-	 * enable the irq again, wait for it before disabling the irq.
+	 * gesture_work runs on the same ordered power_wq as resume_work, so
+	 * cancel_delayed_work() cancels any pending timer/work without
+	 * risking self-deadlock on power_wq.
 	 */
-	cancel_delayed_work_sync(&core_data->gesture_work);
+	cancel_delayed_work(&core_data->gesture_work);
 
 	if (atomic_read(&core_data->irq_enabled))
 		hw_ops->irq_enable(core_data, false);
@@ -2138,7 +2140,10 @@ static int goodix_set_cur_value(void *private, enum touch_mode mode, int value)
 		ts_core->nonui_enabled = value != 0;
 		break;
 	case TOUCH_MODE_REPORT_RATE:
-		ts_core->hw_ops->switch_report_rate(ts_core, value);
+		if (atomic_read(&ts_core->suspended))
+			ts_core->high_report_rate = value != 0;
+		else
+			ts_core->hw_ops->switch_report_rate(ts_core, value != 0);
 		goto exit;
 	default:
 		ts_err("handler got mode %d with value %d, not implemented",
@@ -2146,8 +2151,9 @@ static int goodix_set_cur_value(void *private, enum touch_mode mode, int value)
 		return -EINVAL;
 	}
 
-	queue_delayed_work(ts_core->gesture_wq, &ts_core->gesture_work,
-			   msecs_to_jiffies(GOODIX_NORMAL_GESTURE_DELAY_MS));
+	if (ts_core->power_wq)
+		queue_delayed_work(ts_core->power_wq, &ts_core->gesture_work,
+				   msecs_to_jiffies(GOODIX_NORMAL_GESTURE_DELAY_MS));
 
 exit:
 	return 0;
@@ -2356,15 +2362,6 @@ int goodix_ts_stage2_init(struct goodix_ts_core *cd)
 	}
 	INIT_WORK(&cd->resume_work, goodix_resume_work);
 	INIT_WORK(&cd->suspend_work, goodix_suspend_work);
-
-	cd->gesture_wq =
-		alloc_workqueue("gtp-gesture-queue",
-				WQ_UNBOUND | WQ_HIGHPRI | WQ_CPU_INTENSIVE, 1);
-	if (!cd->gesture_wq) {
-		ts_err("cannot create gesture work thread");
-		ret = -ENOMEM;
-		goto exit;
-	}
 	INIT_DELAYED_WORK(&cd->gesture_work, goodix_set_gesture_work);
 #if defined(CONFIG_DRM)
 	if (is_primary && active_panel)
@@ -2449,6 +2446,19 @@ static int goodix_send_ic_config(struct goodix_ts_core *cd, int type)
  * This function respond for get fw version and try upgrade fw and config.
  * Note: when init encounter error, need release all resource allocated here.
  */
+static void xiaomi_touch_init(struct goodix_ts_core *ts_core)
+{
+	ts_core->xiaomi_touch.set_mode_value = goodix_set_cur_value;
+	ts_core->xiaomi_touch.get_mode_value = goodix_get_mode_value;
+	ts_core->xiaomi_touch.private = ts_core;
+	register_xiaomi_touch_client(TOUCH_ID_PRIMARY, &ts_core->xiaomi_touch);
+}
+
+static void xiaomi_touch_deinit(struct goodix_ts_core *ts_core)
+{
+	unregister_xiaomi_touch_client(TOUCH_ID_PRIMARY);
+}
+
 static int goodix_later_init_thread(void *data)
 {
 	int ret, i;
@@ -2523,6 +2533,7 @@ skip_to_stage2_init:
 	if (cd->board_data.support_thp_fw) {
 		cd->hw_ops->set_coor_mode(cd);
 	}
+	xiaomi_touch_init(cd);
 
 	mutex_unlock(&goodix_later_init_tmutex);
 	return 0;
@@ -2552,19 +2563,6 @@ static int goodix_start_later_init(struct goodix_ts_core *ts_core)
 		return -EFAULT;
 	}
 	return 0;
-}
-
-static void xiaomi_touch_init(struct goodix_ts_core *ts_core)
-{
-	ts_core->xiaomi_touch.set_mode_value = goodix_set_cur_value;
-	ts_core->xiaomi_touch.get_mode_value = goodix_get_mode_value;
-	ts_core->xiaomi_touch.private = ts_core;
-	register_xiaomi_touch_client(TOUCH_ID_PRIMARY, &ts_core->xiaomi_touch);
-}
-
-static void xiaomi_touch_deinit(struct goodix_ts_core *ts_core)
-{
-	unregister_xiaomi_touch_client(TOUCH_ID_PRIMARY);
 }
 
 #if defined(CONFIG_DRM)
@@ -2942,8 +2940,6 @@ skip_to_power_gpio_setup:
 	/* Try start a thread to get config-bin info */
 	goodix_start_later_init(core_data);
 
-	xiaomi_touch_init(core_data);
-
 	ts_info("goodix_ts_core probe success");
 	return 0;
 
@@ -2964,11 +2960,11 @@ static int goodix_ts_remove(struct platform_device *pdev)
 	struct goodix_ts_hw_ops *hw_ops = core_data->hw_ops;
 	struct goodix_ts_esd *ts_esd = &core_data->ts_esd;
 
-	xiaomi_touch_deinit(core_data);
 	goodix_ts_unregister_notifier(&core_data->ts_notifier);
 	goodix_tools_exit();
 
 	if (core_data->init_stage >= CORE_INIT_STAGE2) {
+		xiaomi_touch_deinit(core_data);
 		if (core_data->charger_notifier.notifier_call) {
 			power_supply_unreg_notifier(&core_data->charger_notifier);
 			cancel_work_sync(&core_data->charger_work);
@@ -2986,6 +2982,13 @@ static int goodix_ts_remove(struct platform_device *pdev)
 	#elif IS_ENABLED(CONFIG_FB)
 		fb_unregister_client(&core_data->fb_notifier);
 	#endif
+		cancel_delayed_work_sync(&core_data->gesture_work);
+		cancel_work_sync(&core_data->suspend_work);
+		cancel_work_sync(&core_data->resume_work);
+		if (core_data->power_wq) {
+			destroy_workqueue(core_data->power_wq);
+			core_data->power_wq = NULL;
+		}
 		core_module_prob_sate = CORE_MODULE_REMOVED;
 		if (atomic_read(&core_data->ts_esd.esd_on))
 			goodix_ts_esd_off(core_data);

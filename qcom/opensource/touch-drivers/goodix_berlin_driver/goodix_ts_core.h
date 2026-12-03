@@ -576,7 +576,6 @@ struct goodix_ts_core {
 
 	struct xiaomi_touch_interface xiaomi_touch;
 
-	struct workqueue_struct *gesture_wq;
 	struct delayed_work gesture_work;
 
 	struct notifier_block charger_notifier;

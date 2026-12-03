@@ -348,7 +348,7 @@ exit:
 #define GOODIX_HIGH_RATE_CMD 0xC0
 static int brl_switch_report_rate(struct goodix_ts_core *cd, bool high)
 {
-	struct goodix_ts_cmd cmd;
+	struct goodix_ts_cmd cmd = { 0 };
 	int ret = 0;
 
 	cmd.cmd = GOODIX_HIGH_RATE_CMD;
