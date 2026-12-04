@@ -1331,7 +1331,6 @@ int32_t cam_sensor_update_power_settings(void *cmd_buf,
 		goto free_power_command;
 	}
 
-	memcpy(pwr_cmd, cmd_buf, sizeof(struct cam_cmd_power));
 
 	power_info->power_setting_size = 0;
 	power_info->power_setting =
