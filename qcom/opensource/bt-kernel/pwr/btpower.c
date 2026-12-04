@@ -2872,6 +2872,31 @@ int bt_oobs_handler(enum btpower_obs_param clk_cntrl)
 }
 #endif
 
+/*
+ * The BT HAL still reads the 5.10 layout: int[32], one array for BT and
+ * platform sources, without the ANT and WLAN_AON entries 6.6 added.
+ * A bigger copy overruns its stack buffer.
+ */
+static int copy_power_srcs_legacy(void __user *arg)
+{
+	int legacy[BT_POWER_SRC_SIZE - 4];
+	int itr, j = 0;
+
+	BUILD_BUG_ON(sizeof(legacy) != 32 * sizeof(int));
+
+	for (itr = 0; itr < BT_POWER_SRC_SIZE; itr++) {
+		if (itr == BT_VDD_ANT_LDO || itr == BT_VDD_WLAN_AON_LDO ||
+		    itr == BT_VDD_ANT_LDO_CURRENT ||
+		    itr == BT_VDD_WLAN_AON_LDO_CURRENT)
+			continue;
+		/* GPIOs live in platform_state; bt_state only has placeholders */
+		legacy[j++] = power_src.platform_state[itr] != PWR_SRC_NOT_AVAILABLE ?
+			power_src.platform_state[itr] : power_src.bt_state[itr];
+	}
+
+	return copy_to_user(arg, legacy, sizeof(legacy)) ? -EFAULT : 0;
+}
+
 static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	int ret = 0;
@@ -2976,9 +3001,7 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case BT_CMD_GETVAL_POWER_SRCS:
 		pr_info("BT_CMD_GETVAL_POWER_SRCS\n");
 		log_power_src_val();
-		/* The BT HAL passes the 5.10 int[32] buffer; more overruns its stack */
-		if (copy_to_user((void __user *)arg, power_src.bt_state,
-				 min_t(size_t, sizeof(power_src.bt_state), 32 * sizeof(int)))) {
+		if (copy_power_srcs_legacy((void __user *)arg)) {
 			pr_err("%s: copy to user failed\n", __func__);
 			ret = -EFAULT;
 		}
