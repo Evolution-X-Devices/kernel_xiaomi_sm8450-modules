@@ -2976,7 +2976,9 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case BT_CMD_GETVAL_POWER_SRCS:
 		pr_info("BT_CMD_GETVAL_POWER_SRCS\n");
 		log_power_src_val();
-		if (copy_to_user((void __user *)arg, &power_src, sizeof(power_src))) {
+		/* The BT HAL passes the 5.10 int[32] buffer; more overruns its stack */
+		if (copy_to_user((void __user *)arg, power_src.bt_state,
+				 min_t(size_t, sizeof(power_src.bt_state), 32 * sizeof(int)))) {
 			pr_err("%s: copy to user failed\n", __func__);
 			ret = -EFAULT;
 		}
