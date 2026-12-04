@@ -1692,7 +1692,7 @@ int cam_flash_pmic_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 			if (remain_len < sizeof(struct cam_flash_set_on_off)) {
 				CAM_ERR(CAM_FLASH, "Not enough buffer");
 				rc = -EINVAL;
-				cam_mem_put_cpu_buf(config.packet_handle);
+				cam_mem_put_cpu_buf(cmd_desc->mem_handle);
 				goto end;
 			}
 
