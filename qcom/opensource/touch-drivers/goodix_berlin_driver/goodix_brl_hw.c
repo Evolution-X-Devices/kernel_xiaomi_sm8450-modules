@@ -1257,9 +1257,6 @@ static int goodix_touch_handler(struct goodix_ts_core *cd,
 		}
 	}
 
-	/* read done */
-	hw_ops->after_event_handler(cd);
-
 	if (touch_num > 0) {
 		point_type = buffer[IRQ_EVENT_HEAD_LEN] & 0x0F;
 		if (point_type == POINT_TYPE_STYLUS ||
@@ -1271,6 +1268,7 @@ static int goodix_touch_handler(struct goodix_ts_core *cd,
 				ts_debug("touch data checksum error");
 				ts_debug("data:%*ph", BYTES_PER_POINT * 2 + 2,
 						&buffer[IRQ_EVENT_HEAD_LEN]);
+				hw_ops->after_event_handler(cd);
 				return -EINVAL;
 			}
 		} else {
@@ -1282,6 +1280,7 @@ static int goodix_touch_handler(struct goodix_ts_core *cd,
 				ts_debug("data:%*ph",
 						touch_num * BYTES_PER_POINT + 2,
 						&buffer[IRQ_EVENT_HEAD_LEN]);
+				hw_ops->after_event_handler(cd);
 				return -EINVAL;
 			}
 		}

@@ -1378,6 +1378,10 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 		}
 		if (ts_event->event_type == EVENT_REQUEST)
 			goodix_ts_request_handle(core_data, ts_event);
+		if ((ts_event->event_type == EVENT_TOUCH ||
+		     ts_event->event_type == EVENT_PEN) &&
+		    hw_ops->after_event_handler)
+			hw_ops->after_event_handler(core_data);
 	}
 
 	return IRQ_HANDLED;
@@ -2199,6 +2203,7 @@ static void goodix_panel_notifier_callback(enum panel_event_notifier_tag tag,
 	switch (notification->notif_type) {
 	case DRM_PANEL_EVENT_UNBLANK:
 		if (notification->notif_data.early_trigger) {
+			cancel_delayed_work(&core_data->gesture_work);
 			flush_workqueue(core_data->power_wq);
 			queue_work(core_data->power_wq, &core_data->resume_work);
 		} else if (atomic_read(&core_data->suspended)) {
