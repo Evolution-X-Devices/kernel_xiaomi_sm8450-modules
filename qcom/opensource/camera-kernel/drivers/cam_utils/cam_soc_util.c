@@ -3520,7 +3520,7 @@ static int cam_soc_util_dump_dmi_reg_range_user_buf(
 	size_t                         buf_len = 0;
 	uint8_t                       *dst;
 	size_t                         remain_len;
-	uint32_t                       min_len;
+	size_t                         min_len;
 	uint32_t                      *waddr, *start;
 	uintptr_t                      cpu_addr;
 	struct cam_hw_soc_dump_header *hdr;
@@ -3555,12 +3555,12 @@ static int cam_soc_util_dump_dmi_reg_range_user_buf(
 	}
 	remain_len = buf_len - dump_args->offset;
 	min_len = sizeof(struct cam_hw_soc_dump_header) +
-		(dmi_read->num_pre_writes * 2 * sizeof(uint32_t)) +
-		(dmi_read->dmi_data_read.num_values * 2 * sizeof(uint32_t)) +
+		((size_t)dmi_read->num_pre_writes * 2 * sizeof(uint32_t)) +
+		((size_t)dmi_read->dmi_data_read.num_values * 2 * sizeof(uint32_t)) +
 		sizeof(uint32_t);
 	if (remain_len < min_len) {
 		CAM_WARN(CAM_UTIL,
-			"Dump Buffer exhaust read %d write %d remain %zu min %u",
+			"Dump Buffer exhaust read %d write %d remain %zu min %zu",
 			dmi_read->dmi_data_read.num_values,
 			dmi_read->num_pre_writes, remain_len,
 			min_len);
@@ -3647,7 +3647,7 @@ static int cam_soc_util_dump_cont_reg_range_user_buf(
 	size_t                         buf_len;
 	uint8_t                       *dst;
 	size_t                         remain_len;
-	uint32_t                       min_len;
+	size_t                         min_len;
 	uint32_t                      *waddr, *start;
 	uintptr_t                      cpu_addr;
 	struct cam_hw_soc_dump_header  *hdr;
@@ -3672,11 +3672,11 @@ static int cam_soc_util_dump_cont_reg_range_user_buf(
 		goto end;
 	}
 	remain_len = buf_len - dump_args->offset;
-	min_len = (reg_read->num_values * 2 * sizeof(uint32_t)) +
+	min_len = ((size_t)reg_read->num_values * 2 * sizeof(uint32_t)) +
 		sizeof(struct cam_hw_soc_dump_header) + sizeof(uint32_t);
 	if (remain_len < min_len) {
 		CAM_WARN(CAM_UTIL,
-			"Dump Buffer exhaust read_values %d remain %zu min %u",
+			"Dump Buffer exhaust read_values %d remain %zu min %zu",
 			reg_read->num_values,
 			remain_len,
 			min_len);
