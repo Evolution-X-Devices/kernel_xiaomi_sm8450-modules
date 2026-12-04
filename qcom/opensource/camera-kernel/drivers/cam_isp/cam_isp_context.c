@@ -5956,7 +5956,7 @@ static int __cam_isp_ctx_config_dev_in_top_state(
 	req_isp = (struct cam_isp_ctx_req *) req->req_priv;
 
 	remain_len = cam_context_parse_config_cmd(ctx, cmd, &packet);
-	if (IS_ERR_OR_NULL(packet)) {
+	if (IS_ERR(packet)) {
 		rc = PTR_ERR(packet);
 		goto free_req;
 	}

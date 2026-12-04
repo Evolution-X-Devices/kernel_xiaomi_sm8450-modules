@@ -548,6 +548,7 @@ int32_t cam_context_prepare_dev_to_hw(struct cam_context *ctx,
 	remain_len = cam_context_parse_config_cmd(ctx, cmd, &packet);
 	if (IS_ERR(packet)) {
 		rc = PTR_ERR(packet);
+		packet = NULL;
 		goto free_req;
 	}
 
@@ -1460,7 +1461,8 @@ size_t cam_context_parse_config_cmd(struct cam_context *ctx, struct cam_config_d
 	if (rc != 0) {
 		CAM_ERR(CAM_CTXT, "[%s][%d] Can not get packet address for handle:%llx",
 			ctx->dev_name, ctx->ctx_id, cmd->packet_handle);
-		return  -EINVAL;
+		*packet = ERR_PTR(-EINVAL);
+		return 0;
 	}
 
 	if ((len < sizeof(struct cam_packet)) ||
@@ -1473,8 +1475,8 @@ size_t cam_context_parse_config_cmd(struct cam_context *ctx, struct cam_config_d
 
 	packet_u = (struct cam_packet *) ((uint8_t *)packet_addr + (uint32_t)cmd->offset);
 	if (IS_ERR_OR_NULL(packet_u)) {
-		rc = PTR_ERR(packet_u);
-		goto put_cpu_buf;
+		rc = -EINVAL;
+		goto err;
 	}
 
 	packet_len = len - (size_t)cmd->offset;
@@ -1493,11 +1495,8 @@ size_t cam_context_parse_config_cmd(struct cam_context *ctx, struct cam_config_d
 	return (len - (size_t)cmd->offset);
 
 err:
-	if (packet)
-		*packet = ERR_PTR(rc);
-put_cpu_buf:
-	if (cmd)
-		cam_mem_put_cpu_buf((int32_t) cmd->packet_handle);
+	*packet = ERR_PTR(rc);
+	cam_mem_put_cpu_buf((int32_t) cmd->packet_handle);
 	return 0;
 }
 
