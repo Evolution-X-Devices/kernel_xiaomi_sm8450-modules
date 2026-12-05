@@ -1055,6 +1055,10 @@ static int __cam_isp_ctx_enqueue_init_request(
 				cam_common_mem_free(req_old->packet);
 				req_old->packet = req->packet;
 				req->packet = NULL;
+				/* req_old now owns the new packet and its kmd buffer ref */
+				req_isp_old->hw_update_data.kmd_cmd_buff_info =
+					req_isp_new->hw_update_data.kmd_cmd_buff_info;
+				req_isp_old->hw_update_data.packet = req_old->packet;
 			}
 			req_isp_old->num_cfg += req_isp_new->num_cfg;
 
@@ -5971,7 +5975,7 @@ static int __cam_isp_ctx_config_dev_in_top_state(
 		&hw_cmd_args);
 	if (rc) {
 		CAM_ERR(CAM_ISP, "HW command failed");
-		goto free_req;
+		goto free_packet;
 	}
 
 	packet_opcode = isp_hw_cmd_args.u.packet_op_code;
@@ -5981,7 +5985,7 @@ static int __cam_isp_ctx_config_dev_in_top_state(
 			"request %lld has been flushed, reject packet",
 			packet->header.request_id);
 		rc = -EBADR;
-		goto free_req;
+		goto free_packet;
 	} else if ((packet_opcode == CAM_ISP_PACKET_INIT_DEV)
 		&& (packet->header.request_id <= ctx->last_flush_req)
 		&& ctx->last_flush_req && packet->header.request_id) {
@@ -5989,7 +5993,7 @@ static int __cam_isp_ctx_config_dev_in_top_state(
 			"last flushed req is %lld, config dev(init) for req %lld",
 			ctx->last_flush_req, packet->header.request_id);
 		rc = -EBADR;
-		goto free_req;
+		goto free_packet;
 	}
 
 	cfg.packet = packet;
@@ -6012,7 +6016,7 @@ static int __cam_isp_ctx_config_dev_in_top_state(
 	if (rc != 0) {
 		CAM_ERR(CAM_ISP, "Prepare config packet failed in HW layer");
 		rc = -EFAULT;
-		goto free_req;
+		goto put_kmd_buf;
 	}
 
 	req_isp->num_cfg = cfg.num_hw_update_entries;
@@ -6101,9 +6105,16 @@ put_ref:
 			CAM_ERR(CAM_CTXT, "Failed to put ref of fence %d",
 				req_isp->fence_map_out[i].sync_id);
 	}
+put_kmd_buf:
+	/* handle is 0 when prepare failed before taking the kmd buffer ref */
+	if (req_isp->hw_update_data.kmd_cmd_buff_info.handle)
+		cam_mem_put_kref(req_isp->hw_update_data.kmd_cmd_buff_info.handle);
+free_packet:
+	cam_common_mem_free(packet);
 free_req:
 	spin_lock_bh(&ctx->lock);
-	__cam_isp_ctx_move_req_to_free_list(ctx, req);
+	req->packet = NULL;
+	list_add_tail(&req->list, &ctx->free_req_list);
 	spin_unlock_bh(&ctx->lock);
 
 	return rc;
