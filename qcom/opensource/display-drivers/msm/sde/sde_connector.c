@@ -1006,7 +1006,8 @@ static int _sde_connector_update_dirty_properties(
 	struct sde_connector *c_conn;
 	struct sde_connector_state *c_state;
 	int idx;
-	u32 b_lvl;
+	bool bl_dirty = false;
+	u32 b_lvl = 0;
 
 	if (!connector) {
 		SDE_ERROR("invalid argument\n");
@@ -1033,7 +1034,7 @@ static int _sde_connector_update_dirty_properties(
 		case CONNECTOR_PROP_BRIGHTNESS:
 			b_lvl = sde_connector_get_property(connector->state,
 						CONNECTOR_PROP_BRIGHTNESS);
-			backlight_device_set_brightness(c_conn->bl_device, b_lvl);
+			bl_dirty = true;
 			break;
 		default:
 			/* nothing to do for most properties */
@@ -1041,6 +1042,14 @@ static int _sde_connector_update_dirty_properties(
 		}
 	}
 	mutex_unlock(&c_conn->property_info.property_lock);
+
+	/*
+	 * Apply atomic brightness outside property_lock so concurrent
+	 * atomic_set_property calls on the HWC thread cannot stall on
+	 * panel/ctrl locks, and CONNECTOR_PROP_LP always takes effect first.
+	 */
+	if (bl_dirty && c_conn->bl_device)
+		backlight_device_set_brightness(c_conn->bl_device, b_lvl);
 
 	/* if colorspace needs to be updated do it first */
 	if (c_conn->colorspace_updated) {
@@ -1116,7 +1125,7 @@ int sde_connector_pre_kickoff(struct drm_connector *connector, bool force_update
 	}
 
 	if (!c_conn->ops.pre_kickoff)
-		return 0;
+		goto end;
 
 	params.rois = &c_state->rois;
 	params.hdr_meta = &c_state->hdr_meta;
@@ -1125,9 +1134,9 @@ int sde_connector_pre_kickoff(struct drm_connector *connector, bool force_update
 
 	rc = c_conn->ops.pre_kickoff(connector, c_conn->display, &params, force_update_dsi_clocks);
 
+end:
 	if (c_conn->connector_type == DRM_MODE_CONNECTOR_DSI)
 		display->queue_cmd_waits = false;
-end:
 	return rc;
 }
 
@@ -3420,9 +3429,10 @@ static int _sde_connector_install_properties(struct drm_device *dev,
 	if (connector_type == DRM_MODE_CONNECTOR_DSI) {
 		dsi_display = (struct dsi_display *)(display);
 		if (dsi_display && dsi_display->panel) {
-			msm_property_install_range(&c_conn->property_info, "brightness",
-			0x0, 0, 0xFFFF, 0,
-			CONNECTOR_PROP_BRIGHTNESS);
+			msm_property_install_volatile_range(
+					&c_conn->property_info, "brightness",
+					0x0, 0, 0xFFFF, 0,
+					CONNECTOR_PROP_BRIGHTNESS);
 		}
 	}
 

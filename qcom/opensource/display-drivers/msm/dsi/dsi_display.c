@@ -3171,6 +3171,20 @@ static int dsi_display_vid_engine_disable(struct dsi_display *display)
 	struct dsi_display_ctrl *m_ctrl, *ctrl;
 	bool skip_op = is_skip_op_required(display);
 
+	/*
+	 * Ensure any queued asynchronous DCS command waits (e.g. atomic
+	 * brightness updates in pre_kickoff) complete before stopping video
+	 * timing, including transitions from DOZE/LHBM where bl=0 skips DCS.
+	 */
+	display_for_each_ctrl(i, display) {
+		ctrl = &display->ctrl[i];
+		if (!ctrl->ctrl || !(ctrl->ctrl->post_tx_queued))
+			continue;
+		flush_workqueue(display->post_cmd_tx_workq);
+		cancel_work_sync(&ctrl->ctrl->post_cmd_tx_work);
+		ctrl->ctrl->post_tx_queued = false;
+	}
+
 	m_ctrl = &display->ctrl[display->video_master_idx];
 
 	display_for_each_ctrl(i, display) {
