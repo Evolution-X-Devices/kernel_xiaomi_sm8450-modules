@@ -12679,6 +12679,7 @@ dp_request_rx_hw_stats(struct cdp_soc_t *soc_hdl, uint8_t vdev_id)
 	int rx_stats_sent_cnt = 0;
 	uint32_t last_rx_mpdu_received;
 	uint32_t last_rx_mpdu_missed;
+	bool rtpm_held = false;
 
 	if (!vdev) {
 		dp_err("vdev is null for vdev_id: %u", vdev_id);
@@ -12692,6 +12693,15 @@ dp_request_rx_hw_stats(struct cdp_soc_t *soc_hdl, uint8_t vdev_id)
 		dp_err("Peer is NULL");
 		status = QDF_STATUS_E_INVAL;
 		goto out;
+	}
+
+	if (soc->hif_handle) {
+		if (hif_pm_runtime_get_sync(soc->hif_handle,
+					    RTPM_ID_HAL_REO_CMD)) {
+			status = QDF_STATUS_E_AGAIN;
+			goto out;
+		}
+		rtpm_held = true;
 	}
 
 	rx_hw_stats = qdf_mem_malloc(sizeof(*rx_hw_stats));
@@ -12742,6 +12752,8 @@ dp_request_rx_hw_stats(struct cdp_soc_t *soc_hdl, uint8_t vdev_id)
 	qdf_spin_unlock_bh(&soc->rx_hw_stats_lock);
 
 out:
+	if (rtpm_held)
+		hif_pm_runtime_put(soc->hif_handle, RTPM_ID_HAL_REO_CMD);
 	if (peer)
 		dp_peer_unref_delete(peer, DP_MOD_ID_CDP);
 	if (vdev)
