@@ -32,6 +32,8 @@
 #include <linux/kthread.h>
 #include <linux/delay.h>
 #include <linux/mutex.h>
+#include <linux/jiffies.h>
+#include <linux/pm_qos.h>
 #include <linux/power_supply.h>
 #include <linux/platform_device.h>
 #include <linux/input.h>
@@ -584,6 +586,16 @@ struct goodix_ts_core {
 	bool charger_state_initialized;
 
 	struct mutex cmd_lock;
+
+	struct pm_qos_request pm_qos_req;
+	struct delayed_work pm_qos_work;
+	struct mutex pm_qos_lock;
+	bool pm_qos_active;
+	unsigned long pm_qos_rearm_jiffies;
+	unsigned long pm_qos_expire_jiffies;
+	u16 pm_qos_last_mask;
+	unsigned int pm_qos_last_x[GOODIX_MAX_TOUCH];
+	unsigned int pm_qos_last_y[GOODIX_MAX_TOUCH];
 
 	bool nonui_enabled;
 	bool high_report_rate;

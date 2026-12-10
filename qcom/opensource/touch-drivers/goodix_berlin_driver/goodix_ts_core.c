@@ -32,6 +32,11 @@
 #define GOODIX_DEFAULT_CFG_NAME		"goodix_cfg_group.cfg"
 #define GOOIDX_INPUT_PHYS			"goodix_ts/input0"
 
+#define GOODIX_PM_QOS_RELEASE_MS	80
+#define GOODIX_PM_QOS_IDLE_MS		250
+#define GOODIX_PM_QOS_REARM_MS		100
+#define GOODIX_PM_QOS_MOVE_THRESH	2
+
 #if defined(CONFIG_DRM)
 static struct drm_panel *active_panel;
 static void goodix_panel_notifier_callback(enum panel_event_notifier_tag tag,
@@ -1258,6 +1263,116 @@ static void goodix_ts_report_pen(struct input_dev *dev,
 	mutex_unlock(&dev->mutex);
 }
 
+static void goodix_ts_pm_qos_work(struct work_struct *work)
+{
+	struct delayed_work *dwork = to_delayed_work(work);
+	struct goodix_ts_core *cd =
+		container_of(dwork, struct goodix_ts_core, pm_qos_work);
+
+	mutex_lock(&cd->pm_qos_lock);
+	if (!cd->pm_qos_active ||
+	    time_before(jiffies, cd->pm_qos_expire_jiffies)) {
+		mutex_unlock(&cd->pm_qos_lock);
+		return;
+	}
+
+	cd->pm_qos_active = false;
+	if (cpu_latency_qos_request_active(&cd->pm_qos_req))
+		cpu_latency_qos_update_request(&cd->pm_qos_req,
+					       PM_QOS_DEFAULT_VALUE);
+	mutex_unlock(&cd->pm_qos_lock);
+}
+
+static void goodix_ts_pm_qos_release(struct goodix_ts_core *cd, bool sync)
+{
+	mutex_lock(&cd->pm_qos_lock);
+	cd->pm_qos_last_mask = 0;
+	if (cd->pm_qos_active) {
+		cd->pm_qos_active = false;
+		if (cpu_latency_qos_request_active(&cd->pm_qos_req))
+			cpu_latency_qos_update_request(&cd->pm_qos_req,
+						       PM_QOS_DEFAULT_VALUE);
+	}
+	if (!sync)
+		cancel_delayed_work(&cd->pm_qos_work);
+	mutex_unlock(&cd->pm_qos_lock);
+
+	if (sync)
+		cancel_delayed_work_sync(&cd->pm_qos_work);
+}
+
+static void goodix_ts_pm_qos_touch(struct goodix_ts_core *cd,
+		const struct goodix_touch_data *touch_data)
+{
+	unsigned long now = jiffies;
+	unsigned long delay;
+	u16 active_mask = 0;
+	bool new_gesture;
+	bool moved = false;
+	int i;
+
+	mutex_lock(&cd->pm_qos_lock);
+	if (atomic_read(&cd->suspended) ||
+	    !cpu_latency_qos_request_active(&cd->pm_qos_req)) {
+		mutex_unlock(&cd->pm_qos_lock);
+		return;
+	}
+
+	if (touch_data->touch_num == 0) {
+		cd->pm_qos_last_mask = 0;
+		if (cd->pm_qos_active) {
+			delay = msecs_to_jiffies(GOODIX_PM_QOS_RELEASE_MS);
+			cd->pm_qos_expire_jiffies = now + delay;
+			mod_delayed_work(system_wq, &cd->pm_qos_work, delay);
+		}
+		mutex_unlock(&cd->pm_qos_lock);
+		return;
+	}
+
+	new_gesture = (cd->pm_qos_last_mask == 0);
+	for (i = 0; i < GOODIX_MAX_TOUCH; i++) {
+		if (touch_data->coords[i].status != TS_TOUCH)
+			continue;
+		active_mask |= BIT(i);
+		if (!(cd->pm_qos_last_mask & BIT(i)) ||
+		    abs_diff(touch_data->coords[i].x, cd->pm_qos_last_x[i]) >
+				GOODIX_PM_QOS_MOVE_THRESH ||
+		    abs_diff(touch_data->coords[i].y, cd->pm_qos_last_y[i]) >
+				GOODIX_PM_QOS_MOVE_THRESH)
+			moved = true;
+	}
+
+	if (active_mask != cd->pm_qos_last_mask)
+		moved = true;
+
+	if (moved) {
+		cd->pm_qos_last_mask = active_mask;
+		for (i = 0; i < GOODIX_MAX_TOUCH; i++) {
+			if (active_mask & BIT(i)) {
+				cd->pm_qos_last_x[i] = touch_data->coords[i].x;
+				cd->pm_qos_last_y[i] = touch_data->coords[i].y;
+			}
+		}
+	}
+
+	delay = msecs_to_jiffies(GOODIX_PM_QOS_IDLE_MS);
+	if (!cd->pm_qos_active && moved) {
+		cpu_latency_qos_update_request(&cd->pm_qos_req, 0);
+		cd->pm_qos_active = true;
+		cd->pm_qos_rearm_jiffies = now;
+		cd->pm_qos_expire_jiffies = now + delay;
+		mod_delayed_work(system_wq, &cd->pm_qos_work, delay);
+	} else if (cd->pm_qos_active && moved &&
+		   (new_gesture ||
+		    time_after_eq(now, cd->pm_qos_rearm_jiffies +
+				  msecs_to_jiffies(GOODIX_PM_QOS_REARM_MS)))) {
+		cd->pm_qos_rearm_jiffies = now;
+		cd->pm_qos_expire_jiffies = now + delay;
+		mod_delayed_work(system_wq, &cd->pm_qos_work, delay);
+	}
+	mutex_unlock(&cd->pm_qos_lock);
+}
+
 static void goodix_ts_report_finger(struct input_dev *dev,
 		struct goodix_touch_data *touch_data,
 		bool invert_xy)
@@ -1315,8 +1430,10 @@ static int goodix_ts_request_handle(struct goodix_ts_core *cd,
 
 	if (ts_event->request_code == REQUEST_TYPE_CONFIG)
 		ret = goodix_send_ic_config(cd, CONFIG_TYPE_NORMAL);
-	else if (ts_event->request_code == REQUEST_TYPE_RESET)
+	else if (ts_event->request_code == REQUEST_TYPE_RESET) {
+		goodix_ts_pm_qos_release(cd, false);
 		ret = hw_ops->reset(cd, GOODIX_NORMAL_RESET_DELAY_MS);
+	}
 	else
 		ts_info("can not handle request type 0x%x",
 			ts_event->request_code);
@@ -1366,6 +1483,7 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 	ret = hw_ops->event_handler(core_data, ts_event);
 	if (likely(!ret)) {
 		if (ts_event->event_type == EVENT_TOUCH) {
+			goodix_ts_pm_qos_touch(core_data, &ts_event->touch_data);
 			/* report touch */
 			goodix_ts_report_finger(core_data->input_dev,
 					&ts_event->touch_data,
@@ -1716,6 +1834,7 @@ static void goodix_ts_esd_work(struct work_struct *work)
 	ret = hw_ops->esd_check(cd);
 	if (ret) {
 		ts_err("esd check failed");
+		goodix_ts_pm_qos_release(cd, false);
 		goodix_ts_power_off(cd);
 		usleep_range(5000, 5100);
 		goodix_ts_power_on(cd);
@@ -1840,6 +1959,7 @@ static void goodix_ts_release_connects(struct goodix_ts_core *core_data)
 	input_sync(input_dev);
 
 	mutex_unlock(&input_dev->mutex);
+	goodix_ts_pm_qos_release(core_data, false);
 }
 
 /**
@@ -1912,6 +2032,7 @@ static int goodix_ts_suspend(struct goodix_ts_core *core_data)
 
 out:
 	goodix_ts_release_connects(core_data);
+	goodix_ts_pm_qos_release(core_data, true);
 	ts_info("Suspend end");
 	return 0;
 }
@@ -2858,6 +2979,10 @@ static int goodix_ts_probe(struct platform_device *pdev)
 
 	core_data->bus = bus_interface;
 	mutex_init(&core_data->cmd_lock);
+	mutex_init(&core_data->pm_qos_lock);
+	INIT_DELAYED_WORK(&core_data->pm_qos_work, goodix_ts_pm_qos_work);
+	cpu_latency_qos_add_request(&core_data->pm_qos_req,
+				    PM_QOS_DEFAULT_VALUE);
 
 	if (IS_ENABLED(CONFIG_OF) && bus_interface->dev->of_node) {
 		/* parse devicetree property */
@@ -2949,6 +3074,8 @@ skip_to_power_gpio_setup:
 	return 0;
 
 err_out:
+	if (cpu_latency_qos_request_active(&core_data->pm_qos_req))
+		cpu_latency_qos_remove_request(&core_data->pm_qos_req);
 	devm_kfree(&pdev->dev, core_data);
 	core_module_prob_sate = CORE_MODULE_PROB_FAILED;
 	ts_err("goodix_ts_core failed, ret:%d", ret);
@@ -2980,6 +3107,8 @@ static int goodix_ts_remove(struct platform_device *pdev)
 	#endif
 		inspect_module_exit();
 		hw_ops->irq_enable(core_data, false);
+		if (core_data->irq > 0)
+			synchronize_irq(core_data->irq);
 
 	#if defined(CONFIG_DRM)
 		if (core_data->notifier_cookie)
@@ -3006,6 +3135,15 @@ static int goodix_ts_remove(struct platform_device *pdev)
 		goodix_ts_procfs_exit(core_data);
 		goodix_ts_power_off(core_data);
 	}
+
+	atomic_set(&core_data->suspended, 1);
+	if (core_data->init_stage >= CORE_INIT_STAGE2 && core_data->irq > 0) {
+		hw_ops->irq_enable(core_data, false);
+		synchronize_irq(core_data->irq);
+	}
+	goodix_ts_pm_qos_release(core_data, true);
+	if (cpu_latency_qos_request_active(&core_data->pm_qos_req))
+		cpu_latency_qos_remove_request(&core_data->pm_qos_req);
 
 #if (KERNEL_VERSION(6, 10, 0) > LINUX_VERSION_CODE)
 	return 0;
