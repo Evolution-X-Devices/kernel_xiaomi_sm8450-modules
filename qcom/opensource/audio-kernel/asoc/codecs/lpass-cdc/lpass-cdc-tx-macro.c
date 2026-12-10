@@ -678,6 +678,8 @@ static void tx_macro_hs_unmute_dwork(struct work_struct *work)
 		container_of(delayed_work, struct lpass_cdc_tx_macro_priv,
 			     tx_hs_unmute_dwork);
 	component = lpass_cdc_tx_priv->component;
+	if (!component)
+		return;
 	mutex_lock(&lpass_cdc_tx_priv->hs_mute_lock);
 	if (lpass_cdc_tx_priv->hs_muted) {
 		snd_soc_component_update_bits(component, LPASS_CDC_TX0_TX_VOL_CTL, 0xff,
@@ -700,6 +702,8 @@ void lpass_cdc_tx_macro_mute_hs(void)
 		return;
 
 	component = g_lpass_cdc_tx_priv->component;
+	if (!component)
+		return;
 	cancel_delayed_work_sync(&g_lpass_cdc_tx_priv->tx_hs_unmute_dwork);
 	mutex_lock(&g_lpass_cdc_tx_priv->hs_mute_lock);
 	if (!g_lpass_cdc_tx_priv->hs_muted) {
@@ -2185,6 +2189,8 @@ static int lpass_cdc_tx_macro_remove(struct platform_device *pdev)
 	if (!tx_priv)
 		return -EINVAL;
 
+	if (g_lpass_cdc_tx_priv == tx_priv)
+		g_lpass_cdc_tx_priv = NULL;
 	cancel_delayed_work_sync(&tx_priv->tx_hs_unmute_dwork);
 	pm_runtime_disable(&pdev->dev);
 	pm_runtime_set_suspended(&pdev->dev);
