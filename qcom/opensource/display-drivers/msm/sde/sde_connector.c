@@ -213,7 +213,7 @@ static int sde_backlight_cooling_cb(struct notifier_block *nb,
 	SDE_DEBUG("bl: thermal max brightness cap:%lu\n", val);
 	c_conn->thermal_max_brightness = val;
 
-	sde_backlight_device_update_status(bd);
+	backlight_update_status(bd);
 	return 0;
 }
 
