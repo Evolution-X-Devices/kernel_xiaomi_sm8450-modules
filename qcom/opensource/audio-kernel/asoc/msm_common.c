@@ -111,9 +111,12 @@ static ssize_t aud_dev_sysfs_store(struct kobject *kobj,
 		goto done;
 	}
 
-	sscanf(buf, "%d %d", &pcm_id, &state);
+	if (sscanf(buf, "%u %u", &pcm_id, &state) != 2) {
+		pr_err("%s: invalid input\n", __func__);
+		goto done;
+	}
 
-	if ((pcm_id > pdata->num_aud_devs) || (pcm_id < 0)) {
+	if (pcm_id >= pdata->num_aud_devs) {
 		pr_err("%s: invalid pcm id %d \n", __func__, pcm_id);
 		goto done;
 	}
