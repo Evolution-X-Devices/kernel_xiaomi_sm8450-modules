@@ -3690,7 +3690,10 @@ int msm_vidc_set_level(void *instance,
 	}
 
 	hfi_value = inst->capabilities->cap[cap_id].value;
-
+	/* Without a LEVEL adjust (e.g. waipio) let the firmware pick the level */
+	if (!(inst->capabilities->cap[cap_id].flags & CAP_FLAG_CLIENT_SET) &&
+	    !inst->capabilities->cap[cap_id].adjust)
+		hfi_value = HFI_LEVEL_NONE;
 
 	rc = msm_vidc_packetize_control(inst, cap_id, HFI_PAYLOAD_U32_ENUM,
 		&hfi_value, sizeof(u32), __func__);
