@@ -1474,7 +1474,7 @@ static int32_t smcinvoke_process_map_mem_region_req(void *buf, size_t buf_len)
 		uint64_t p_addr;
 		uint64_t len;
 		uint32_t perms;
-	} *ob = NULL;
+	} __packed *ob = NULL;
 	int32_t *oo = NULL;
 	struct smcinvoke_mem_obj *mem_obj = NULL;
 
