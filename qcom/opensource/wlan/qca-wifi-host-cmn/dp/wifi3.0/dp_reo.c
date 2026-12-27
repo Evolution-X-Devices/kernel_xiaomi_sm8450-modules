@@ -28,6 +28,9 @@
 	__QDF_TRACE_FL(QDF_TRACE_LEVEL_INFO_HIGH, QDF_MODULE_ID_DP_REO, ## params)
 #define dp_reo_debug(params...) QDF_TRACE_DEBUG(QDF_MODULE_ID_DP_REO, params)
 
+/* Longer than any wait for a REO status (DP_REO_STATUS_STATS_TIMEOUT) */
+#define DP_REO_CMD_LOST_MS 2000
+
 #ifdef WLAN_FEATURE_DP_EVENT_HISTORY
 /**
  * dp_reo_cmd_srng_event_record() - Record reo cmds posted
@@ -68,19 +71,8 @@ QDF_STATUS dp_reo_send_cmd(struct dp_soc *soc, enum hal_reo_cmd_type type,
 		     struct hal_reo_cmd_params *params,
 		     void (*callback_fn), void *data)
 {
-	struct dp_reo_cmd_info *reo_cmd;
+	struct dp_reo_cmd_info *reo_cmd = NULL;
 	int num;
-
-	num = hal_reo_send_cmd(soc->hal_soc, soc->reo_cmd_ring.hal_srng, type,
-			       params);
-	if (num < 0)
-		return QDF_STATUS_E_INVAL;
-
-	dp_reo_cmd_srng_event_record(soc, type, num);
-
-	if (num < 0) {
-		return QDF_STATUS_E_FAILURE;
-	}
 
 	if (callback_fn) {
 		reo_cmd = qdf_mem_malloc(sizeof(*reo_cmd));
@@ -89,18 +81,69 @@ QDF_STATUS dp_reo_send_cmd(struct dp_soc *soc, enum hal_reo_cmd_type type,
 				   type);
 			return QDF_STATUS_E_NOMEM;
 		}
+	}
 
+	/*
+	 * The status can be reaped on another CPU as soon as the doorbell is
+	 * rung: keep the list locked until the command is on it.
+	 */
+	qdf_spin_lock_bh(&soc->rx.reo_cmd_lock);
+	num = hal_reo_send_cmd(soc->hal_soc, soc->reo_cmd_ring.hal_srng, type,
+			       params);
+	if (num < 0) {
+		qdf_spin_unlock_bh(&soc->rx.reo_cmd_lock);
+		if (reo_cmd)
+			qdf_mem_free(reo_cmd);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (reo_cmd) {
 		reo_cmd->cmd = num;
 		reo_cmd->cmd_type = type;
 		reo_cmd->handler = callback_fn;
 		reo_cmd->data = data;
-		qdf_spin_lock_bh(&soc->rx.reo_cmd_lock);
+		reo_cmd->post_ts = qdf_get_system_timestamp();
 		TAILQ_INSERT_TAIL(&soc->rx.reo_cmd_list, reo_cmd,
 				  reo_cmd_list_elem);
-		qdf_spin_unlock_bh(&soc->rx.reo_cmd_lock);
 	}
+	qdf_spin_unlock_bh(&soc->rx.reo_cmd_lock);
+
+	dp_reo_cmd_srng_event_record(soc, type, num);
 
 	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * dp_reo_cmd_dequeue() - Remove the oldest command posted with this number
+ * @soc: dp soc handle
+ * @num: REO command number, reused at every wrap of the command ring
+ * @lost: set if the status of the returned command was lost, i.e. it is old
+ *        and the same number has been posted again since
+ *
+ * Return: command, NULL if there is none
+ */
+static struct dp_reo_cmd_info *
+dp_reo_cmd_dequeue(struct dp_soc *soc, int num, bool *lost)
+{
+	struct dp_reo_cmd_info *reo_cmd, *found = NULL;
+
+	*lost = false;
+	qdf_spin_lock_bh(&soc->rx.reo_cmd_lock);
+	TAILQ_FOREACH(reo_cmd, &soc->rx.reo_cmd_list, reo_cmd_list_elem) {
+		if (reo_cmd->cmd != num)
+			continue;
+		if (found) {
+			*lost = qdf_get_system_timestamp() - found->post_ts >
+				DP_REO_CMD_LOST_MS;
+			break;
+		}
+		found = reo_cmd;
+	}
+	if (found)
+		TAILQ_REMOVE(&soc->rx.reo_cmd_list, found, reo_cmd_list_elem);
+	qdf_spin_unlock_bh(&soc->rx.reo_cmd_lock);
+
+	return found;
 }
 
 uint32_t dp_reo_status_ring_handler(struct dp_intr *int_ctx, struct dp_soc *soc)
@@ -110,6 +153,7 @@ uint32_t dp_reo_status_ring_handler(struct dp_intr *int_ctx, struct dp_soc *soc)
 	union hal_reo_status reo_status;
 	int num;
 	int processed_count = 0;
+	bool lost;
 
 	if (dp_srng_access_start(int_ctx, soc, soc->reo_status_ring.hal_srng)) {
 		return processed_count;
@@ -129,22 +173,16 @@ uint32_t dp_reo_status_ring_handler(struct dp_intr *int_ctx, struct dp_soc *soc)
 		if (status != QDF_STATUS_SUCCESS)
 			goto next;
 
-		qdf_spin_lock_bh(&soc->rx.reo_cmd_lock);
-		TAILQ_FOREACH(reo_cmd, &soc->rx.reo_cmd_list,
-			reo_cmd_list_elem) {
-			if (reo_cmd->cmd == num) {
-				TAILQ_REMOVE(&soc->rx.reo_cmd_list, reo_cmd,
-				reo_cmd_list_elem);
-				break;
-			}
-		}
-		qdf_spin_unlock_bh(&soc->rx.reo_cmd_lock);
+		do {
+			union hal_reo_status cb_status = reo_status;
 
-		if (reo_cmd) {
-			reo_cmd->handler(soc, reo_cmd->data,
-					&reo_status);
+			reo_cmd = dp_reo_cmd_dequeue(soc, num, &lost);
+			if (!reo_cmd)
+				break;
+
+			reo_cmd->handler(soc, reo_cmd->data, &cb_status);
 			qdf_mem_free(reo_cmd);
-		}
+		} while (lost);
 
 next:
 		reo_desc = hal_srng_dst_get_next(soc,

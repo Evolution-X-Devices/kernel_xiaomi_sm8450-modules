@@ -756,6 +756,7 @@ struct dp_reo_cmd_info {
 	enum hal_reo_cmd_type cmd_type;
 	void *data;
 	void (*handler)(struct dp_soc *, void *, union hal_reo_status *);
+	unsigned long post_ts;
 	TAILQ_ENTRY(dp_reo_cmd_info) reo_cmd_list_elem;
 };
 
